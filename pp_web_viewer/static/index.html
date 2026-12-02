@@ -65,6 +65,14 @@
     #pcdCanvasWrap { flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #0b1120; position: relative; }
     #pcdCanvasWrap canvas { position: absolute; inset: 0; display: block; z-index: 1; }
     .pcd-legend-overlay { position: absolute; left: 10px; bottom: 10px; z-index: 5; background: rgba(15, 23, 42, 0.82); color: #e2e8f0; padding: 6px 10px; border-radius: 5px; font-size: 11.5px; pointer-events: none; display: flex; gap: 12px; align-items: center; border: 1px solid #334155; }
+    #pcdCanvasWrap.measuring canvas { cursor: crosshair; }
+    .pcd-measure-overlay { position: absolute; left: 10px; top: 10px; z-index: 6; background: rgba(15, 23, 42, 0.88); color: #f8fafc; padding: 8px 10px; border-radius: 6px; font-size: 11.5px; line-height: 1.55; border: 1px solid #475569; min-width: 260px; max-width: 340px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+    .pcd-measure-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; padding-bottom: 4px; border-bottom: 1px solid #334155; font-weight: 600; color: #facc15; }
+    .pcd-measure-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .pcd-measure-grid .k { color: #94a3b8; }
+    .pcd-measure-grid .v { text-align: right; color: #f8fafc; }
+    .pcd-measure-grid .v-hi { text-align: right; color: #facc15; font-weight: 600; }
+    .pcd-measure-pt { font-size: 11px; color: #cbd5e1; margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .pcd-side { width: 295px; flex-shrink: 0; border-left: 1px solid #e2e8f0; display: flex; flex-direction: column; background: #fff; }
     .pcd-side-head { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
     .pcd-info { flex: 1; padding: 8px; overflow-y: auto; font-size: 12px; }
@@ -251,8 +259,10 @@
               <input type="checkbox" id="swapRadarCheck" onchange="reloadCurrentPcds()" /> 前后互换
             </label>
             <button class="btn btn-sm" onclick="reloadCurrentPcds()">应用</button>
+            <span class="divider"></span>
+            <button class="btn btn-sm btn-outline" id="btnMeasureMode" onclick="toggleMeasureMode()">两点测距</button>
+            <button class="btn btn-sm btn-outline" id="btnClearMeasure" style="display:none" onclick="clearPcdMeasurement()">清除测距</button>
           </div>
-          <!-- 第三行：after_disable 专属日志补偿（x / yaw） -->
           <div class="sub-toolbar" style="background:#fffbeb;border-bottom-color:#fde68a">
             <span style="font-weight:600;color:#92400e">after_disable 补偿:</span>
             <button class="btn btn-sm" id="btnToggleComp" onclick="toggleAfterDisableComp()">加载补偿</button>
@@ -269,6 +279,7 @@
           </div>
           <div class="pcd-body">
             <div id="pcdCanvasWrap">
+              <div class="pcd-measure-overlay" id="pcdMeasureOverlay" style="display:none"></div>
               <div class="pcd-legend-overlay">
                 <span><span class="color-dot" style="background:#3b82f6"></span>前雷达 (蓝)</span>
                 <span><span class="color-dot" style="background:#ef4444"></span>后雷达 (红)</span>
@@ -305,6 +316,7 @@
             </div>
           </div>
         </div>
+      </div>
 
       <div class="resizer" id="csvResizer" title="上下拖动调整完整 CSV 表格高度"></div>
 
@@ -1140,14 +1152,16 @@ function selectTask(task) {
     }
   }
 
-  // ==================== Three.js 3D 点云模块 ====================
-  let scene, camera, renderer, controls, pcdGroup;
+  // ==================== Three.js 3D 点云模块（完整修复版） ====================
+  let scene, camera, renderer, controls, pcdGroup, measureGroup;
   let pcdObjects = [];
   let pcdRadarFilter = "all";
   let pcdColorMode = "radar";
   let lastPcdDirs = [];
   let afterDisableCompEnabled = false;
-  let extractedComp = null; // 后端提取的首次 disable_flag=1 时的 {found, x, yaw, curr_date, disable_line, ...}
+  let extractedComp = null;
+  let pcdMeasureMode = false;
+  let pickedPoints = [];
 
   const ROLE_COLORS = {
     template: "#22c55e",
@@ -1163,14 +1177,18 @@ function selectTask(task) {
   function initThree() {
     if (renderer) return;
     const wrap = document.getElementById("pcdCanvasWrap");
+    if (!wrap) throw new Error("未找到 #pcdCanvasWrap 容器");
+    const w = Math.max(1, wrap.clientWidth);
+    const h = Math.max(1, wrap.clientHeight);
+
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1120);
-    camera = new THREE.PerspectiveCamera(55, wrap.clientWidth / Math.max(1, wrap.clientHeight), 0.05, 1000);
+    camera = new THREE.PerspectiveCamera(55, w / h, 0.05, 1000);
     camera.up.set(0, 0, 1);
     camera.position.set(12, -12, 12);
 
     renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+    renderer.setSize(w, h);
     wrap.appendChild(renderer.domElement);
 
     controls = new THREE.OrbitControls(camera, renderer.domElement);
@@ -1184,6 +1202,10 @@ function selectTask(task) {
     pcdGroup = new THREE.Group();
     scene.add(pcdGroup);
 
+    measureGroup = new THREE.Group();
+    scene.add(measureGroup);
+    bindPcdMeasureEvents(renderer.domElement);
+
     window.addEventListener("resize", resizeThree);
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => resizeThree()).observe(wrap);
@@ -1191,6 +1213,7 @@ function selectTask(task) {
     (function animate() {
       requestAnimationFrame(animate);
       controls.update();
+      updateMeasureMarkerScale();
       renderer.render(scene, camera);
     })();
   }
@@ -1198,7 +1221,7 @@ function selectTask(task) {
   function resizeThree() {
     if (!renderer) return;
     const wrap = document.getElementById("pcdCanvasWrap");
-    if (!wrap.clientWidth || !wrap.clientHeight) return;
+    if (!wrap || !wrap.clientWidth || !wrap.clientHeight) return;
     camera.aspect = wrap.clientWidth / wrap.clientHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(wrap.clientWidth, wrap.clientHeight);
@@ -1258,14 +1281,16 @@ function selectTask(task) {
   }
 
   function clearPcdScene() {
-    if (!pcdGroup) return;
-    for (const o of pcdObjects) {
-      [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
-        if (pts) { pts.geometry.dispose(); pts.material.dispose(); }
-      });
-      pcdGroup.remove(o.group);
+    if (pcdGroup) {
+      for (const o of pcdObjects) {
+        [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
+          if (pts) { pts.geometry.dispose(); pts.material.dispose(); }
+        });
+        pcdGroup.remove(o.group);
+      }
     }
     pcdObjects = [];
+    clearPcdMeasurement();
   }
 
   function applyPcdDisplayState() {
@@ -1296,7 +1321,7 @@ function selectTask(task) {
     const xCm = (Number.isFinite(rawX) ? rawX : 0) * invX;
     return {
       xCm: xCm,
-      xMeter: xCm / 100.0, // 点云坐标系单位为 m，将日志中的 cm 换算为 m
+      xMeter: xCm / 100.0,
       yawDeg: (Number.isFinite(rawYaw) ? rawYaw : 0) * invYaw,
     };
   }
@@ -1306,7 +1331,6 @@ function selectTask(task) {
     const yawRad = yawDeg * Math.PI / 180.0;
     for (const o of pcdObjects) {
       if (o.layer.role === "after_disable" && afterDisableCompEnabled) {
-        // Three.js 局部矩阵顺序 M = T * R，即 p' = Rz(yaw) * p + [x(cm)/100, 0, 0]
         o.group.position.set(xMeter, 0, 0);
         o.group.rotation.set(0, 0, yawRad);
       } else {
@@ -1316,6 +1340,7 @@ function selectTask(task) {
       o.group.updateMatrixWorld(true);
     }
     updateCompUiState();
+    refreshMeasurementDisplay();
   }
 
   function updateCompUiState() {
@@ -1507,32 +1532,288 @@ function selectTask(task) {
     controls.update();
   }
 
+  // ==================== 两点选点测距模块（类似 CloudCompare） ====================
+  function toggleMeasureMode(forceState) {
+    pcdMeasureMode = typeof forceState === "boolean" ? forceState : !pcdMeasureMode;
+    const btn = document.getElementById("btnMeasureMode");
+    const wrap = document.getElementById("pcdCanvasWrap");
+    if (btn) {
+      btn.className = "btn btn-sm btn-outline" + (pcdMeasureMode ? " active-mode" : "");
+      btn.textContent = pcdMeasureMode ? "测距中 (点选2点)" : "两点测距";
+    }
+    if (wrap) wrap.classList.toggle("measuring", pcdMeasureMode);
+    refreshMeasurementDisplay();
+  }
+
+  function clearMeasureVisuals() {
+    if (!measureGroup) return;
+    while (measureGroup.children.length > 0) {
+      const child = measureGroup.children[0];
+      if (child.geometry) child.geometry.dispose();
+      if (child.material) child.material.dispose();
+      measureGroup.remove(child);
+    }
+  }
+
+  function clearPcdMeasurement() {
+    pickedPoints = [];
+    clearMeasureVisuals();
+    refreshMeasurementDisplay();
+  }
+
+  function bindPcdMeasureEvents(domEl) {
+    let downX = 0, downY = 0;
+    domEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      downX = e.clientX;
+      downY = e.clientY;
+    });
+    domEl.addEventListener("pointerup", (e) => {
+      if (e.button !== 0) return;
+      if (!pcdMeasureMode && !e.shiftKey) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+      pickPointAtClientPos(e.clientX, e.clientY);
+    });
+  }
+
+  function pickPointAtClientPos(clientX, clientY) {
+    if (!renderer || !camera || !pcdObjects.length) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+
+    const targets = [];
+    for (const o of pcdObjects) {
+      if (!o.group.visible) continue;
+      o.group.updateMatrixWorld(true);
+      const pairs = [
+        [o.frontPts, "前雷达"],
+        [o.rearPts, "后雷达"],
+        [o.otherPts, o.layer.role === "template" ? "模板" : "其他"],
+      ];
+      for (const [pts, subLabel] of pairs) {
+        if (pts && pts.visible) {
+          pts.userData._pickMeta = { role: o.layer.role, subLabel };
+          targets.push(pts);
+        }
+      }
+    }
+    if (!targets.length) return;
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(ndc, camera);
+    const camDist = camera.position.distanceTo(controls.target);
+    raycaster.params.Points.threshold = Math.max(0.03, Math.min(0.6, camDist * 0.015));
+
+    let hits = raycaster.intersectObjects(targets, false);
+    if (!hits.length) {
+      raycaster.params.Points.threshold = Math.max(0.08, Math.min(1.2, camDist * 0.03));
+      hits = raycaster.intersectObjects(targets, false);
+    }
+    if (!hits.length) {
+      showMeasureHint("未命中点云，请对准点云或放大后重试");
+      return;
+    }
+
+    hits.sort((a, b) => (a.distanceToRay - b.distanceToRay) || (a.distance - b.distance));
+    const best = hits[0];
+    const meta = best.object.userData._pickMeta || { role: "pcd", subLabel: "" };
+    const picked = {
+      mesh: best.object,
+      index: best.index,
+      role: meta.role,
+      subLabel: meta.subLabel,
+    };
+
+    if (pickedPoints.length >= 2) {
+      pickedPoints = [picked];
+    } else {
+      pickedPoints.push(picked);
+    }
+    refreshMeasurementDisplay();
+  }
+
+  function getMeasuredWorldPoint(item) {
+    if (!item || !item.mesh || !item.mesh.geometry) return null;
+    const pos = item.mesh.geometry.attributes.position;
+    if (!pos || item.index >= pos.count) return null;
+    item.mesh.updateMatrixWorld(true);
+    return new THREE.Vector3(
+      pos.getX(item.index),
+      pos.getY(item.index),
+      pos.getZ(item.index)
+    ).applyMatrix4(item.mesh.matrixWorld);
+  }
+
+  function addMeasureSphere(pt, hexColor) {
+    const geom = new THREE.SphereGeometry(1, 16, 16);
+    const mat = new THREE.MeshBasicMaterial({ color: hexColor, depthTest: false });
+    const sphere = new THREE.Mesh(geom, mat);
+    sphere.position.copy(pt);
+    sphere.renderOrder = 999;
+    sphere.userData.isMeasureMarker = true;
+    measureGroup.add(sphere);
+  }
+
+  function addMeasureLine(pA, pB, hexColor, opacity = 1.0) {
+    const geom = new THREE.BufferGeometry().setFromPoints([pA, pB]);
+    const mat = new THREE.LineBasicMaterial({
+      color: hexColor,
+      transparent: opacity < 1.0,
+      opacity: opacity,
+      depthTest: false,
+    });
+    const line = new THREE.Line(geom, mat);
+    line.renderOrder = 998;
+    measureGroup.add(line);
+  }
+
+  function updateMeasureMarkerScale() {
+    if (!measureGroup || !camera || !controls) return;
+    const dist = camera.position.distanceTo(controls.target);
+    const r = Math.max(0.02, Math.min(0.22, dist * 0.0075));
+    for (const child of measureGroup.children) {
+      if (child.userData && child.userData.isMeasureMarker) {
+        child.scale.setScalar(r);
+      }
+    }
+  }
+
+  function fmtSigned(val, digits) {
+    return (val >= 0 ? "+" : "") + val.toFixed(digits);
+  }
+
+  function showMeasureHint(msg) {
+    const box = document.getElementById("pcdMeasureOverlay");
+    if (!box) return;
+    box.style.display = "block";
+    box.innerHTML = `
+      <div class="pcd-measure-head">
+        <span>两点测距</span>
+        <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="toggleMeasureMode(false)">退出</button>
+      </div>
+      <div style="color:#fde68a">${escapeHtml(msg)}</div>
+    `;
+  }
+
+  function refreshMeasurementDisplay() {
+    clearMeasureVisuals();
+    const box = document.getElementById("pcdMeasureOverlay");
+    const btnClear = document.getElementById("btnClearMeasure");
+    if (btnClear) btnClear.style.display = pickedPoints.length > 0 ? "" : "none";
+    if (!box) return;
+
+    if (!pickedPoints.length) {
+      if (pcdMeasureMode) {
+        box.style.display = "block";
+        box.innerHTML = `
+          <div class="pcd-measure-head">
+            <span>两点测距模式</span>
+            <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="toggleMeasureMode(false)">退出</button>
+          </div>
+          <div style="color:#cbd5e1">左键点击第 1 个点云点（P1），再点击第 2 个点（P2）计算距离；按住左键拖动仍可正常旋转视角。</div>
+        `;
+      } else {
+        box.style.display = "none";
+      }
+      return;
+    }
+
+    const p1 = getMeasuredWorldPoint(pickedPoints[0]);
+    if (!p1) {
+      box.style.display = "none";
+      return;
+    }
+    addMeasureSphere(p1, 0xfacc15);
+
+    const p1Tag = `${pickedPoints[0].role}${pickedPoints[0].subLabel ? "·" + pickedPoints[0].subLabel : ""}`;
+    if (pickedPoints.length === 1) {
+      updateMeasureMarkerScale();
+      box.style.display = "block";
+      box.innerHTML = `
+        <div class="pcd-measure-head">
+          <span>已选 P1，请点击第 2 个点</span>
+          <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="clearPcdMeasurement()">清除</button>
+        </div>
+        <div class="pcd-measure-pt">
+          <span style="color:#facc15">● P1</span> [${escapeHtml(p1Tag)}]<br/>
+          (${p1.x.toFixed(4)}, ${p1.y.toFixed(4)}, ${p1.z.toFixed(4)}) m
+        </div>
+      `;
+      return;
+    }
+
+    const p2 = getMeasuredWorldPoint(pickedPoints[1]);
+    if (!p2) return;
+    addMeasureSphere(p2, 0xf472b6);
+    addMeasureLine(p1, p2, 0xfacc15, 1.0);
+
+    const cornerX = new THREE.Vector3(p2.x, p1.y, p1.z);
+    const cornerXY = new THREE.Vector3(p2.x, p2.y, p1.z);
+    addMeasureLine(p1, cornerX, 0xef4444, 0.7);
+    addMeasureLine(cornerX, cornerXY, 0x22c55e, 0.7);
+    addMeasureLine(cornerXY, p2, 0x3b82f6, 0.7);
+    updateMeasureMarkerScale();
+
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const dz = p2.z - p1.z;
+    const d3d = Math.hypot(dx, dy, dz);
+    const dxy = Math.hypot(dx, dy);
+    const p2Tag = `${pickedPoints[1].role}${pickedPoints[1].subLabel ? "·" + pickedPoints[1].subLabel : ""}`;
+
+    box.style.display = "block";
+    box.innerHTML = `
+      <div class="pcd-measure-head">
+        <span>两点距离 (P1 → P2)</span>
+        <div style="display:flex;gap:4px">
+          <button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="clearPcdMeasurement()">清除</button>
+          ${pcdMeasureMode ? `<button class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="toggleMeasureMode(false)">退出</button>` : ""}
+        </div>
+      </div>
+      <div class="pcd-measure-grid">
+        <span class="k">3D 距离:</span><span class="v-hi">${d3d.toFixed(4)} m (${(d3d * 100).toFixed(2)} cm)</span>
+        <span class="k">XY 水平:</span><span class="v">${dxy.toFixed(4)} m (${(dxy * 100).toFixed(2)} cm)</span>
+        <span class="k" style="color:#f87171">Δx (P2-P1):</span><span class="v">${fmtSigned(dx, 4)} m (${fmtSigned(dx * 100, 2)} cm)</span>
+        <span class="k" style="color:#4ade80">Δy (P2-P1):</span><span class="v">${fmtSigned(dy, 4)} m (${fmtSigned(dy * 100, 2)} cm)</span>
+        <span class="k" style="color:#60a5fa">Δz (P2-P1):</span><span class="v">${fmtSigned(dz, 4)} m (${fmtSigned(dz * 100, 2)} cm)</span>
+      </div>
+      <div class="pcd-measure-pt" style="border-top:1px solid #334155;padding-top:4px;margin-top:6px">
+        <span style="color:#facc15">● P1</span> [${escapeHtml(p1Tag)}]: (${p1.x.toFixed(3)}, ${p1.y.toFixed(3)}, ${p1.z.toFixed(3)})<br/>
+        <span style="color:#f472b6">● P2</span> [${escapeHtml(p2Tag)}]: (${p2.x.toFixed(3)}, ${p2.y.toFixed(3)}, ${p2.z.toFixed(3)})
+      </div>
+    `;
+  }
+
   function reloadCurrentPcds() {
     if (currentTask) loadPcds(currentTask, true);
   }
 
   async function loadPcds(task, keepCamera = false) {
-    initThree();
-    clearPcdScene();
-    if (!keepCamera) {
-      afterDisableCompEnabled = false;
-    }
-    updateCompUiState();
-    document.getElementById("pcdInfo").innerHTML = "正在检索并解析 PCD...";
-    document.getElementById("compStatusText").textContent = "正在检索 disable_flag=1 时刻的 x / yaw...";
-
-    const params = new URLSearchParams({
-      log_dir: currentLogDir,
-      task_seq: task.task_seq,
-      task_begin_time: task.task_begin_time || "",
-      task_end_time: task.task_end_time || "",
-      log_path: task.log_path || "",
-      task_line_num: task.task_line_num || 1,
-      next_task_line_num: findNextTaskLineNum(task),
-      no_csv: currentHasCsv ? "false" : "true",
-      ...getRadarQueryParams()
-    });
     try {
+      initThree();
+      clearPcdScene();
+      if (!keepCamera) {
+        afterDisableCompEnabled = false;
+      }
+      updateCompUiState();
+      document.getElementById("pcdInfo").innerHTML = "正在检索并解析 PCD...";
+      document.getElementById("compStatusText").textContent = "正在检索 disable_flag=1 时刻的 x / yaw...";
+
+      const params = new URLSearchParams({
+        log_dir: currentLogDir,
+        task_seq: task.task_seq,
+        task_begin_time: task.task_begin_time || "",
+        task_end_time: task.task_end_time || "",
+        log_path: task.log_path || "",
+        task_line_num: task.task_line_num || 1,
+        next_task_line_num: findNextTaskLineNum(task),
+        no_csv: currentHasCsv ? "false" : "true",
+        ...getRadarQueryParams()
+      });
+
       const data = await safeFetchJson("/api/pcds?" + params);
       extractedComp = data.compensation || null;
 
@@ -1566,8 +1847,11 @@ function selectTask(task) {
       renderPcdInfoPanel(data.pcd_dirs);
       if (!keepCamera) setCameraView("top");
     } catch (e) {
-      document.getElementById("pcdInfo").innerHTML = `<p style="color:#dc2626">${escapeHtml(e.message)}</p>`;
-      document.getElementById("compStatusText").textContent = "补偿提取失败";
+      console.error("loadPcds 异常:", e);
+      const infoEl = document.getElementById("pcdInfo");
+      if (infoEl) infoEl.innerHTML = `<p style="color:#dc2626">点云加载异常: ${escapeHtml(e.message || String(e))}</p>`;
+      const compEl = document.getElementById("compStatusText");
+      if (compEl) compEl.textContent = "点云/补偿加载失败";
     }
   }
 
