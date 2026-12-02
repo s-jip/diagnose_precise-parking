@@ -1,0 +1,1898 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>精停问题可视化分析台</title>
+  <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; color: #1e293b; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    header { background: #0f172a; color: #f8fafc; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    header h1 { font-size: 16px; font-weight: 600; margin-right: 8px; white-space: nowrap; }
+    .ctrl-group { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+    .ctrl-group input[type="text"] { padding: 5px 8px; border-radius: 4px; border: 1px solid #475569; background: #1e293b; color: #f8fafc; font-size: 13px; }
+    .btn { padding: 6px 12px; border: none; border-radius: 4px; cursor: pointer; font-size: 13px; font-weight: 500; background: #2563eb; color: #fff; }
+    .btn:hover { background: #1d4ed8; }
+    .btn-secondary { background: #475569; }
+    .btn-secondary:hover { background: #334155; }
+    .btn-success { background: #16a34a; }
+    .btn-success:hover { background: #15803d; }
+    .btn-sm { padding: 3px 8px; font-size: 12px; }
+    .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; }
+    .btn-outline:hover { background: #f1f5f9; }
+    .btn-outline.active-all { background: #0f172a; color: #fff; border-color: #0f172a; }
+    .btn-outline.active-front { background: #2563eb; color: #fff; border-color: #2563eb; }
+    .btn-outline.active-rear { background: #dc2626; color: #fff; border-color: #dc2626; }
+    .btn-outline.active-mode { background: #0284c7; color: #fff; border-color: #0284c7; }
+    .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; }
+    .main { flex: 1; display: flex; overflow: hidden; }
+    .sidebar { width: 370px; min-width: 320px; background: #fff; border-right: 1px solid #cbd5e1; display: flex; flex-direction: column; }
+    .sidebar.collapsed { display: none; }
+    .filter-box { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; display: flex; gap: 6px; align-items: center; background: #f8fafc; }
+    .filter-box input { flex: 1; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; }
+    .task-list { flex: 1; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 6px 6px; border-bottom: 1px solid #f1f5f9; text-align: left; }
+    th { position: sticky; top: 0; background: #f8fafc; color: #475569; font-weight: 600; z-index: 2; }
+    tr.task-row { cursor: pointer; }
+    tr.task-row:hover { background: #eff6ff; }
+    tr.task-row.active { background: #dbeafe; font-weight: 600; }
+    tr.task-row.time-hit { border-left: 4px solid #f59e0b; background: #fffbeb; }
+    .badge { display: inline-block; padding: 1px 6px; border-radius: 10px; font-size: 11px; }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-fail { background: #fee2e2; color: #991b1b; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-muted { background: #e2e8f0; color: #475569; }
+
+    .workspace { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 8px 10px; gap: 6px; min-width: 0; }
+    .meta-card { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px 10px; font-size: 12px; flex-shrink: 0; }
+    .meta-item span { color: #64748b; }
+    .meta-item strong { color: #0f172a; }
+    .upper-pane { flex: 1; min-height: 180px; display: flex; flex-direction: column; overflow: hidden; }
+    .tabs { display: flex; gap: 6px; border-bottom: 2px solid #cbd5e1; flex-shrink: 0; }
+    .tab { padding: 6px 14px; cursor: pointer; font-size: 13px; font-weight: 500; border-radius: 6px 6px 0 0; background: #e2e8f0; color: #475569; }
+    .tab.active { background: #2563eb; color: #fff; }
+    .panel { flex: 1; background: #fff; border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 6px 6px; overflow: hidden; display: none; flex-direction: column; min-height: 0; }
+    .panel.active { display: flex; }
+    .sub-toolbar { padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; flex-shrink: 0; }
+    .sub-toolbar select, .sub-toolbar input[type="text"], .sub-toolbar input[type="number"] { padding: 2px 6px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; background: #fff; }
+    .divider { width: 1px; height: 18px; background: #cbd5e1; margin: 0 2px; }
+    #curvePlot { flex: 1; width: 100%; min-height: 0; }
+    .pcd-body { flex: 1; display: flex; overflow: hidden; position: relative; min-height: 0; }
+    #pcdCanvasWrap { flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #0b1120; position: relative; }
+    #pcdCanvasWrap canvas { position: absolute; inset: 0; display: block; z-index: 1; }
+    .pcd-legend-overlay { position: absolute; left: 10px; bottom: 10px; z-index: 5; background: rgba(15, 23, 42, 0.82); color: #e2e8f0; padding: 6px 10px; border-radius: 5px; font-size: 11.5px; pointer-events: none; display: flex; gap: 12px; align-items: center; border: 1px solid #334155; }
+    .pcd-side { width: 295px; flex-shrink: 0; border-left: 1px solid #e2e8f0; display: flex; flex-direction: column; background: #fff; }
+    .pcd-side-head { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .pcd-info { flex: 1; padding: 8px; overflow-y: auto; font-size: 12px; }
+    .layer-card { border: 1px solid #e2e8f0; border-radius: 5px; padding: 8px; margin-bottom: 8px; }
+    .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+    .radar-pill { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 11px; margin-right: 4px; }
+    .pill-front { background: #dbeafe; color: #1d4ed8; }
+    .pill-rear { background: #fee2e2; color: #b91c1c; }
+    .pill-other { background: #dcfce7; color: #15803d; }
+    #logContent { flex: 1; overflow: auto; position: relative; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 18px; background: #0f172a; color: #e2e8f0; }
+    #logSpacer { position: relative; min-width: 100%; }
+    #logRows { position: absolute; top: 0; left: 0; padding: 0 10px; white-space: pre; }
+    .log-row { height: 18px; line-height: 18px; }
+    .log-anchor { background: #854d0e; color: #fef08a; }
+    .log-hit-line { background: #1e3a8a; color: #e0f2fe; }
+    .log-anchor.log-hit-line { background: #9a3412; color: #fef08a; }
+    .log-mark { background: #facc15; color: #0f172a; border-radius: 2px; padding: 0 1px; font-weight: 600; }
+
+    .resizer { height: 6px; cursor: ns-resize; background: #cbd5e1; border-radius: 3px; flex-shrink: 0; transition: background 0.15s; }
+    .resizer:hover { background: #3b82f6; }
+    .csv-dock { height: 240px; min-height: 36px; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0; }
+    .csv-dock.collapsed { height: 36px !important; }
+    .csv-header { padding: 5px 10px; background: #f8fafc; border-bottom: 1px solid #cbd5e1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: 12px; flex-shrink: 0; }
+    .csv-header-left, .csv-header-right { display: flex; align-items: center; gap: 8px; }
+    .csv-table-wrap { flex: 1; overflow: auto; }
+    .csv-table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .csv-table th, .csv-table td { padding: 5px 8px; border-right: 1px solid #f1f5f9; border-bottom: 1px solid #e2e8f0; white-space: nowrap; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+    .csv-table th { position: sticky; top: 0; background: #f1f5f9; color: #334155; font-weight: 600; z-index: 3; }
+    .csv-table tr.csv-row { cursor: pointer; }
+    .csv-table tr.csv-row:hover td { background: #eff6ff; }
+    .csv-table tr.csv-row.csv-current td { background: #dbeafe; font-weight: 600; color: #1e3a8a; }
+    .csv-table td.sticky-col, .csv-table th.sticky-col { position: sticky; left: 0; z-index: 2; background: #f8fafc; border-right: 2px solid #cbd5e1; }
+    .csv-table th.sticky-col { z-index: 4; background: #e2e8f0; }
+    .csv-table tr.csv-row.csv-current td.sticky-col { background: #bfdbfe; }
+
+    /* 文件夹选择弹窗 */
+    .modal-mask { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.55); display: none; align-items: center; justify-content: center; z-index: 1000; }
+    .modal-mask.open { display: flex; }
+    .modal-box { width: 760px; max-width: 92vw; height: 78vh; max-height: 680px; background: #fff; border-radius: 8px; box-shadow: 0 20px 45px rgba(0, 0, 0, 0.3); display: flex; flex-direction: column; overflow: hidden; }
+    .modal-head { padding: 12px 16px; background: #0f172a; color: #f8fafc; display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 600; }
+    .modal-close { background: none; border: none; color: #cbd5e1; font-size: 20px; cursor: pointer; line-height: 1; }
+    .modal-close:hover { color: #fff; }
+    .modal-bar { padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+    .modal-bar input { flex: 1; min-width: 220px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 4px; font-size: 12px; }
+    .modal-body { flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .modal-section-title { font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+    .dir-list { border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden; }
+    .dir-item { padding: 7px 10px; border-bottom: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+    .dir-item:last-child { border-bottom: none; }
+    .dir-item:hover { background: #f8fafc; }
+    .dir-item.dir-missing { background: #fef2f2; }
+    .btn-danger-outline { background: #fff; color: #dc2626; border: 1px solid #fecaca; }
+    .btn-danger-outline:hover { background: #fee2e2; }
+    .dir-name { flex: 1; cursor: pointer; color: #0f172a; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .dir-name:hover { color: #2563eb; }
+    .dir-path-sub { color: #64748b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .modal-foot { padding: 10px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>精停问题可视化分析台</h1>
+    <div class="ctrl-group">
+      <label>工具目录:</label>
+      <input type="text" id="toolDir" style="width:250px" placeholder="/home/uto/analysis_tool/src/read_log_tool" />
+    </div>
+    <div class="ctrl-group">
+      <label>日志目录:</label>
+      <input type="text" id="logDir" style="width:280px" placeholder="点击「选择文件夹」或输入路径后回车" onkeydown="if(event.key==='Enter') loadLogs()" />
+    </div>
+    <label class="ctrl-group" style="cursor:pointer">
+      <input type="checkbox" id="forceReparse" /> 强制重新解析
+    </label>
+    <button class="btn" onclick="openFolderModal()">选择文件夹</button>
+    <label class="btn btn-secondary" style="cursor:pointer">
+      上传压缩包
+      <input type="file" id="fileUpload" multiple style="display:none" onchange="uploadFiles()" />
+    </label>
+  </header>
+
+  <div class="status-bar">
+    <div style="display:flex;align-items:center;gap:10px;min-width:0">
+      <button class="btn btn-sm btn-outline" id="btnToggleSidebar" onclick="toggleSidebar()">◀ 收起左侧栏</button>
+      <span id="statusText">请点击「选择文件夹」访问已解析目录，或点击「上传压缩包」自动解析</span>
+    </div>
+    <span id="summaryStats"></span>
+  </div>
+
+  <div class="main">
+    <aside class="sidebar" id="leftSidebar">
+      <div class="filter-box">
+        <input type="text" id="timeQuery" placeholder="上报时间定位，如 20:12" oninput="renderTable()" />
+        <input type="text" id="deviceQuery" style="max-width:95px" placeholder="设备/结果" oninput="renderTable()" />
+      </div>
+      <div class="task-list">
+        <table>
+          <thead>
+            <tr>
+              <th>次数</th>
+              <th>起止时间</th>
+              <th>车/设备/道</th>
+              <th>结果</th>
+            </tr>
+          </thead>
+          <tbody id="taskTbody"></tbody>
+        </table>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="meta-card" id="metaCard">
+        <div class="meta-item"><span>提示：</span><strong>请在左侧或下方完整 CSV 表中点击任意一次精停任务</strong></div>
+      </div>
+
+      <div class="upper-pane">
+        <div class="tabs">
+          <div class="tab active" id="tab-curve" onclick="switchTab('curve', this)">1. 精停曲线（±3cm判定）</div>
+          <div class="tab" id="tab-pcd" onclick="switchTab('pcd', this)">2. 3D 点云对比（PCD）</div>
+          <div class="tab" id="tab-rawlog" onclick="switchTab('rawlog', this)">3. 整点原文日志</div>
+        </div>
+
+        <div class="panel active" id="panel-curve">
+          <div class="sub-toolbar">
+            <span id="curveInfo" style="color:#475569">请选择任务查看曲线</span>
+            <button class="btn btn-sm btn-secondary" onclick="toggleCurveYAuto(true)">自动缩放 Y 轴</button>
+            <button class="btn btn-sm btn-secondary" onclick="resetCurveZoom()">恢复原始缩放</button>
+            <button class="btn btn-sm btn-secondary" onclick="setAllCurvesVisible(true)">全选曲线</button>
+            <button class="btn btn-sm btn-secondary" onclick="setAllCurvesVisible(false)">全不选曲线</button>
+            <span style="color:#64748b">提示：双击右侧说明栏任意项可全不选，双击曲线区恢复原始缩放</span>
+          </div>
+          <div id="curvePlot"></div>
+        </div>
+
+        <div class="panel" id="panel-pcd">
+          <div class="sub-toolbar">
+            <button class="btn btn-sm" onclick="setCameraView('top')">俯视图 (XY)</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCameraView('side')">侧视图 (XZ)</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCameraView('front')">正视图 (YZ)</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCameraView('iso')">3D 复位</button>
+            <span class="divider"></span>
+            <button class="btn btn-sm btn-secondary" onclick="selectAllPcdLayers(true)">全选点云</button>
+            <button class="btn btn-sm btn-secondary" onclick="selectAllPcdLayers(false)">全不选点云</button>
+            <span class="divider"></span>
+            <label>点大小: <input type="range" id="pointSize" min="0.02" max="0.4" step="0.02" value="0.08" oninput="updatePointSize(this.value)" /></label>
+            <select id="extraPcdSelect" style="max-width:230px">
+              <option value="">-- 补选其他 PCD 文件 --</option>
+            </select>
+            <button class="btn btn-sm btn-secondary" onclick="addExtraPcd()">叠加显示</button>
+          </div>
+          <div class="sub-toolbar" style="background:#f1f5f9">
+            <span style="font-weight:600;color:#334155">雷达显示:</span>
+            <button class="btn btn-sm btn-outline active-all" id="btnFilterAll" onclick="setRadarFilter('all')">全部</button>
+            <button class="btn btn-sm btn-outline" id="btnFilterFront" onclick="setRadarFilter('front')">
+              <span class="color-dot" style="background:#3b82f6"></span>仅前雷达
+            </button>
+            <button class="btn btn-sm btn-outline" id="btnFilterRear" onclick="setRadarFilter('rear')">
+              <span class="color-dot" style="background:#ef4444"></span>仅后雷达
+            </button>
+            <span class="divider"></span>
+            <span style="font-weight:600;color:#334155">着色:</span>
+            <button class="btn btn-sm btn-outline active-mode" id="btnColorRadar" onclick="setPcdColorMode('radar')">蓝前 / 红后</button>
+            <button class="btn btn-sm btn-outline" id="btnColorRole" onclick="setPcdColorMode('role')">按图层色</button>
+            <span class="divider"></span>
+            <span style="font-weight:600;color:#334155">区分依据:</span>
+            <select id="radarModeSelect" onchange="onRadarModeUiChange()">
+              <option value="auto">自动识别 (curvature=1/2)</option>
+              <option value="field">按PCD字段</option>
+              <option value="axis">按坐标轴</option>
+            </select>
+            <span id="radarFieldInputs" style="display:none;gap:4px;align-items:center">
+              <select id="radarFieldSelect"></select>
+              前值:<input type="text" id="radarFrontVals" style="width:52px" placeholder="如 1" />
+              后值:<input type="text" id="radarRearVals" style="width:52px" placeholder="如 2" />
+            </span>
+            <span id="radarAxisInputs" style="display:none;gap:4px;align-items:center">
+              <select id="radarSplitAxis">
+                <option value="x">X轴</option>
+                <option value="y">Y轴</option>
+                <option value="z">Z轴</option>
+              </select>
+              分界值:<input type="number" id="radarSplitVal" step="0.5" value="0" style="width:62px" />
+            </span>
+            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
+              <input type="checkbox" id="swapRadarCheck" onchange="reloadCurrentPcds()" /> 前后互换
+            </label>
+            <button class="btn btn-sm" onclick="reloadCurrentPcds()">应用</button>
+          </div>
+          <!-- 第三行：after_disable 专属日志补偿（x / yaw） -->
+          <div class="sub-toolbar" style="background:#fffbeb;border-bottom-color:#fde68a">
+            <span style="font-weight:600;color:#92400e">after_disable 补偿:</span>
+            <button class="btn btn-sm" id="btnToggleComp" onclick="toggleAfterDisableComp()">加载补偿</button>
+            <label>x(cm): <input type="number" id="compXInput" step="0.001" value="0" style="width:78px" oninput="onCompParamChanged()" /></label>
+            <label>yaw(°): <input type="number" id="compYawInput" step="0.01" value="0" style="width:74px" oninput="onCompParamChanged()" /></label>
+            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
+              <input type="checkbox" id="compInvertX" onchange="onCompParamChanged()" /> X取反
+            </label>
+            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
+              <input type="checkbox" id="compInvertYaw" onchange="onCompParamChanged()" /> Yaw取反
+            </label>
+            <button class="btn btn-sm btn-outline" onclick="restoreExtractedComp()">重置为日志值</button>
+            <span id="compStatusText" style="color:#78350f">等待提取 disable_flag=1 时刻参数...</span>
+          </div>
+          <div class="pcd-body">
+            <div id="pcdCanvasWrap">
+              <div class="pcd-legend-overlay">
+                <span><span class="color-dot" style="background:#3b82f6"></span>前雷达 (蓝)</span>
+                <span><span class="color-dot" style="background:#ef4444"></span>后雷达 (红)</span>
+                <span><span class="color-dot" style="background:#22c55e"></span>模板 (绿)</span>
+              </div>
+            </div>
+            <div class="pcd-side">
+              <div class="pcd-side-head">
+                <strong id="pcdLayerCount">已加载图层 (0)</strong>
+                <div style="display:flex;gap:4px">
+                  <button class="btn btn-sm btn-outline" onclick="selectAllPcdLayers(true)">全选</button>
+                  <button class="btn btn-sm btn-outline" onclick="selectAllPcdLayers(false)">全不选</button>
+                </div>
+              </div>
+              <div class="pcd-info" id="pcdInfo">等待加载点云...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="panel-rawlog">
+          <div class="sub-toolbar">
+            <input type="text" id="logKeyword" placeholder="输入关键词按回车定位（保留全文）..." style="padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;width:230px" oninput="onLogKeywordInput()" onkeydown="onLogKeywordKeydown(event)" />
+            <button class="btn btn-sm" onclick="searchRawLog('nearest')">定位</button>
+            <button class="btn btn-sm btn-secondary" onclick="searchRawLog('prev')">上一个</button>
+            <button class="btn btn-sm btn-secondary" onclick="searchRawLog('next')">下一个</button>
+            <span id="logSearchStat" style="color:#0369a1;font-weight:500"></span>
+            <span class="divider"></span>
+            <button class="btn btn-sm btn-outline" onclick="jumpToTaskAnchorLine()">回到任务起始行</button>
+            <span id="logPathLabel" style="color:#64748b;margin-left:auto"></span>
+          </div>
+          <div id="logContent">
+            <div id="logSpacer">
+              <div id="logRows">等待加载原文日志...</div>
+            </div>
+          </div>
+        </div>
+
+      <div class="resizer" id="csvResizer" title="上下拖动调整完整 CSV 表格高度"></div>
+
+      <div class="csv-dock" id="csvDock">
+        <div class="csv-header">
+          <div class="csv-header-left">
+            <strong>完整 CSV 统计表（切换次数不受影响）</strong>
+            <span id="csvBadge" class="badge badge-muted">未加载</span>
+            <input type="text" id="csvSearch" placeholder="表内独立筛选（任意列）..." style="padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;width:210px" oninput="filterCsvTable()" />
+          </div>
+          <div class="csv-header-right">
+            <button class="btn btn-sm btn-secondary" onclick="scrollCsvToCurrent()">定位当前行</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCsvDockHeight(240)">默认分屏</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCsvDockHeight(480)">放大查看</button>
+            <button class="btn btn-sm btn-secondary" onclick="toggleCsvCollapse()">收起 / 展开</button>
+          </div>
+        </div>
+        <div class="csv-table-wrap" id="csvTableWrap">
+          <table class="csv-table" id="csvFullTable">
+            <thead id="csvThead"></thead>
+            <tbody id="csvTbody">
+              <tr><td style="padding:14px;color:#64748b">加载日志后，此处将常驻展示完整 uto_precise_parking_all_logs_statistics.csv 内容</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 文件夹选择弹窗 -->
+  <div class="modal-mask" id="folderModal" onclick="if(event.target===this) closeFolderModal()">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span>选择日志文件夹（支持直接加载已解析目录）</span>
+        <button class="modal-close" onclick="closeFolderModal()">&times;</button>
+      </div>
+      <div class="modal-bar">
+        <button class="btn btn-sm btn-outline" onclick="browseDir(folderState.workspaceDir)">工作区(workspace)</button>
+        <button class="btn btn-sm btn-outline" onclick="browseDir('~')">用户主目录(~)</button>
+        <button class="btn btn-sm btn-outline" id="btnParentDir" onclick="if(folderState.parentPath) browseDir(folderState.parentPath)">上一级</button>
+        <input type="text" id="browsePathInput" placeholder="输入目录路径后按回车跳转" onkeydown="if(event.key==='Enter') browseDir(this.value)" />
+        <button class="btn btn-sm btn-secondary" onclick="browseDir(document.getElementById('browsePathInput').value)">跳转</button>
+      </div>
+      <div class="modal-body">
+         <div id="recentParsedWrap" style="display:none">
+          <div class="modal-section-title" style="flex-wrap:wrap;gap:6px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f172a">
+                <input type="checkbox" id="historySelectAll" onchange="toggleSelectAllHistory(this.checked)" />
+                全选
+              </label>
+              <span>快捷访问：已解析过的历史日志</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button class="btn btn-sm btn-danger-outline" id="btnClearMissingHistory" style="display:none" onclick="clearMissingHistory()">清理失效</button>
+              <button class="btn btn-sm btn-danger-outline" id="btnClearSelectedHistory" disabled onclick="clearSelectedHistory()">清除选中</button>
+              <button class="btn btn-sm btn-outline" onclick="clearAllHistory()">清空全部</button>
+              <button class="btn btn-sm btn-outline" id="btnRestoreWsHistory" style="display:none" onclick="restoreHiddenWsHistory()">恢复工作区记录</button>
+            </div>
+          </div>
+          <div class="dir-list" id="recentParsedList"></div>
+        </div>
+        <div>
+          <div class="modal-section-title">
+            <span id="curDirListTitle">当前目录下的文件夹</span>
+            <span style="font-weight:normal;color:#64748b">点击文件夹名进入，或点右侧「直接加载」</span>
+          </div>
+          <div class="dir-list" id="subdirList"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">
+          当前位置: <strong id="modalCurrentPath">-</strong>
+          <span id="modalCurrentBadge"></span>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0">
+          <button class="btn btn-sm btn-secondary" onclick="closeFolderModal()">取消</button>
+          <button class="btn btn-sm" onclick="chooseAndLoadDir(folderState.currentPath)">加载当前目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let currentHasCsv = true;
+  let allTasks = [];
+  let allCsvColumns = [];
+  let currentTask = null;
+  let currentLogDir = "";
+  let currentTab = "curve";
+  let lastCurveLayout = null;
+  let rawLogState = {
+    logPath: "",
+    totalLines: 0,
+    anchor: 1,
+    cacheStart: 1,
+    cacheEnd: 0,
+    lines: [],
+    topLine: 1,
+    pendingJumpLine: null,
+    matchLine: 0,
+    lastSearchKw: "",
+    loadSeq: 0,
+    sliceSeq: 0,
+    scrollTimer: null,
+    suppressScroll: false,
+    initedEvents: false,
+  };  
+  let folderState = { currentPath: "", parentPath: null, workspaceDir: "", homeDir: "" };
+
+  const LOG_ROW_H = 18;
+  const LOG_MAX_SPACER_H = 10000000; // 兼容 Chrome/Firefox 最大高度，支持数百万行全文流畅滚动
+  const LOG_SLICE_COUNT = 400;
+
+  const toolInput = document.getElementById("toolDir");
+  const logInput = document.getElementById("logDir");
+  toolInput.value = localStorage.getItem("pp_tool_dir") || "/home/uto/analysis_tool/src/read_log_tool";
+  logInput.value = localStorage.getItem("pp_log_dir") || "";
+
+  function setStatus(msg) { document.getElementById("statusText").textContent = msg; }
+
+  async function safeFetchJson(url, options) {
+    const resp = await fetch(url, options);
+    const text = await resp.text();
+    let data = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${text.slice(0, 300)}`);
+      throw new Error(`返回非 JSON 响应: ${text.slice(0, 200)}`);
+    }
+    if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  function getHiddenWsDirs() {
+    try { return JSON.parse(localStorage.getItem("pp_hidden_ws_dirs") || "[]"); } catch { return []; }
+  }
+
+  function setHiddenWsDirs(list) {
+    localStorage.setItem("pp_hidden_ws_dirs", JSON.stringify([...new Set(list)]));
+  }
+
+  function saveRecentDir(dirPath) {
+    if (!dirPath) return;
+    let list = getRecentDirs();
+    list = [dirPath, ...list.filter(p => p !== dirPath)].slice(0, 12);
+    localStorage.setItem("pp_recent_dirs", JSON.stringify(list));
+    // 若重新打开了之前被隐藏的工作区目录，自动恢复其快捷显示
+    const hidden = getHiddenWsDirs().filter(p => p !== dirPath);
+    setHiddenWsDirs(hidden);
+  }
+
+  function getRecentDirs() {
+    try { return JSON.parse(localStorage.getItem("pp_recent_dirs") || "[]"); } catch { return []; }
+  }
+
+  // ==================== 文件夹浏览弹窗模块 ====================
+  async function openFolderModal() {
+    document.getElementById("folderModal").classList.add("open");
+    const initPath = logInput.value.trim() || folderState.workspaceDir || "";
+    try {
+      await browseDir(initPath);
+    } catch {
+      await browseDir("");
+    }
+  }
+
+  function closeFolderModal() {
+    document.getElementById("folderModal").classList.remove("open");
+  }
+
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeFolderModal();
+  });
+
+  async function browseDir(path) {
+    const listEl = document.getElementById("subdirList");
+    listEl.innerHTML = `<div class="dir-item" style="color:#64748b">正在读取目录...</div>`;
+    const data = await safeFetchJson("/api/browse_dirs?path=" + encodeURIComponent(path || ""));
+    folderState.currentPath = data.current_path;
+    folderState.parentPath = data.parent_path;
+    folderState.workspaceDir = data.workspace_dir;
+    folderState.homeDir = data.home_dir;
+
+    document.getElementById("browsePathInput").value = data.current_path;
+    document.getElementById("modalCurrentPath").textContent = data.current_path;
+    document.getElementById("modalCurrentBadge").innerHTML = data.current_has_csv
+      ? ` <span class="badge badge-ok">已解析 CSV</span>`
+      : ` <span class="badge badge-muted">未解析</span>`;
+    document.getElementById("btnParentDir").disabled = !data.parent_path;
+
+   // 校验历史目录是否存在并渲染快捷访问列表
+    folderState.workspaceParsed = data.workspace_parsed || [];
+    const recentPaths = getRecentDirs();
+    let existsMap = {};
+    if (recentPaths.length) {
+      try {
+        const chk = await safeFetchJson("/api/check_dirs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paths: recentPaths }),
+        });
+        existsMap = chk.status || {};
+      } catch {}
+    }
+    folderState.dirExistsMap = existsMap;
+    renderQuickHistoryList();
+
+    const subdirs = data.subdirs || [];
+    document.getElementById("curDirListTitle").textContent = `当前目录下的子文件夹 (${subdirs.length})`;
+    if (!subdirs.length) {
+      listEl.innerHTML = `<div class="dir-item" style="color:#64748b">当前目录下无子文件夹，可直接点击右下角「加载当前目录」</div>`;
+      return;
+    }
+
+    listEl.innerHTML = subdirs.map(d => `
+      <div class="dir-item">
+        <div class="dir-name" onclick="browseDir('${escapeJs(d.path)}')">
+          <span>📁</span>
+          <span style="font-weight:${d.has_csv ? 600 : 400}">${escapeHtml(d.name)}</span>
+          ${d.has_csv ? `<span class="badge badge-ok">已解析 CSV</span>` : ""}
+          <span style="color:#94a3b8;font-size:11px;margin-left:auto">${escapeHtml(d.mtime || "")}</span>
+        </div>
+        <button class="btn btn-sm ${d.has_csv ? "btn-success" : "btn-outline"}" onclick="chooseAndLoadDir('${escapeJs(d.path)}')">
+          ${d.has_csv ? "直接加载" : "解析加载"}
+        </button>
+      </div>
+    `).join("");
+  }
+
+  function renderQuickHistoryList() {
+    const hiddenWs = new Set(getHiddenWsDirs());
+    const merged = [];
+    const seen = new Set();
+
+    for (const item of (folderState.workspaceParsed || [])) {
+      if (hiddenWs.has(item.path) || seen.has(item.path)) continue;
+      seen.add(item.path);
+      const modeTag = item.has_csv === false ? "原文日志(无CSV)" : "已解析 CSV";
+      merged.push({
+        name: item.name,
+        path: item.path,
+        tag: `${modeTag} · ${item.mtime}`,
+        source: "workspace",
+        exists: true,
+      });
+    }
+
+    const existsMap = folderState.dirExistsMap || {};
+    for (const p of getRecentDirs()) {
+      if (seen.has(p)) continue;
+      seen.add(p);
+      const parts = p.split("/").filter(Boolean);
+      const info = existsMap[p];
+      const exists = info ? info.exists : true;
+      merged.push({
+        name: parts[parts.length - 1] || p,
+        path: p,
+        tag: exists ? "最近打开" : "目录不存在",
+        source: "recent",
+        exists: exists,
+      });
+    }
+
+    folderState.renderedHistory = merged;
+    const recentWrap = document.getElementById("recentParsedWrap");
+    const recentList = document.getElementById("recentParsedList");
+    const btnClearMissing = document.getElementById("btnClearMissingHistory");
+    const btnRestoreWs = document.getElementById("btnRestoreWsHistory");
+    const missingCount = merged.filter(item => item.exists === false).length;
+
+    if (btnClearMissing) {
+      btnClearMissing.style.display = missingCount > 0 ? "" : "none";
+      btnClearMissing.textContent = `清理失效 (${missingCount})`;
+    }
+    if (btnRestoreWs) {
+      btnRestoreWs.style.display = hiddenWs.size > 0 ? "" : "none";
+    }
+
+    if (!merged.length && hiddenWs.size === 0) {
+      recentWrap.style.display = "none";
+      return;
+    }
+
+    recentWrap.style.display = "block";
+    const allCb = document.getElementById("historySelectAll");
+    if (allCb) {
+      allCb.checked = false;
+      allCb.indeterminate = false;
+    }
+
+    if (!merged.length) {
+      recentList.innerHTML = `<div class="dir-item" style="color:#64748b">历史记录已清空</div>`;
+      updateHistorySelectedCount();
+      return;
+    }
+
+    recentList.innerHTML = merged.map((item, idx) => `
+      <div class="dir-item${item.exists === false ? " dir-missing" : ""}">
+        <input type="checkbox" class="history-item-cb" data-idx="${idx}" onchange="syncHistorySelectAllState()" style="cursor:pointer;flex-shrink:0" />
+        <div class="dir-name" onclick="${item.exists === false ? "" : `browseDir('${escapeJs(item.path)}')`}" style="${item.exists === false ? "cursor:default;opacity:0.75" : ""}">
+          <span>${item.exists === false ? "⚠️" : "📁"}</span>
+          <div style="min-width:0">
+            <div>
+              <strong>${escapeHtml(item.name)}</strong>
+              <span class="badge ${item.exists === false ? "badge-fail" : "badge-ok"}">${escapeHtml(item.tag)}</span>
+            </div>
+            <div class="dir-path-sub">${escapeHtml(item.path)}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-shrink:0">
+          ${item.exists === false
+            ? `<button class="btn btn-sm btn-outline" disabled style="opacity:0.5;cursor:not-allowed">已失效</button>`
+            : `<button class="btn btn-sm btn-success" onclick="chooseAndLoadDir('${escapeJs(item.path)}')">直接加载</button>`}
+          <button class="btn btn-sm btn-danger-outline" onclick="removeSingleHistory(${idx})">清除</button>
+        </div>
+      </div>
+    `).join("");
+
+    updateHistorySelectedCount();
+  }
+
+  function removeHistoryItems(items) {
+    if (!items || !items.length) return;
+    const toRemoveRecent = new Set();
+    const toHideWs = new Set(getHiddenWsDirs());
+
+    for (const item of items) {
+      toRemoveRecent.add(item.path);
+      if (item.source === "workspace") {
+        toHideWs.add(item.path);
+      }
+    }
+
+    const nextRecent = getRecentDirs().filter(p => !toRemoveRecent.has(p));
+    localStorage.setItem("pp_recent_dirs", JSON.stringify(nextRecent));
+    setHiddenWsDirs([...toHideWs]);
+    renderQuickHistoryList();
+  }
+
+  function removeSingleHistory(idx) {
+    const item = (folderState.renderedHistory || [])[idx];
+    if (item) removeHistoryItems([item]);
+  }
+
+  function toggleSelectAllHistory(checked) {
+    document.querySelectorAll("#recentParsedList .history-item-cb").forEach(cb => {
+      cb.checked = checked;
+    });
+    updateHistorySelectedCount();
+  }
+
+  function syncHistorySelectAllState() {
+    const cbs = [...document.querySelectorAll("#recentParsedList .history-item-cb")];
+    const allCb = document.getElementById("historySelectAll");
+    if (allCb) {
+      allCb.checked = cbs.length > 0 && cbs.every(cb => cb.checked);
+      allCb.indeterminate = cbs.some(cb => cb.checked) && !allCb.checked;
+    }
+    updateHistorySelectedCount();
+  }
+
+  function updateHistorySelectedCount() {
+    const cbs = [...document.querySelectorAll("#recentParsedList .history-item-cb")];
+    const checkedCount = cbs.filter(cb => cb.checked).length;
+    const btn = document.getElementById("btnClearSelectedHistory");
+    if (btn) {
+      btn.textContent = checkedCount > 0 ? `清除选中 (${checkedCount})` : "清除选中";
+      btn.disabled = checkedCount === 0;
+    }
+  }
+
+  function clearSelectedHistory() {
+    const list = folderState.renderedHistory || [];
+    const selected = [];
+    document.querySelectorAll("#recentParsedList .history-item-cb:checked").forEach(cb => {
+      const idx = Number(cb.dataset.idx);
+      if (list[idx]) selected.push(list[idx]);
+    });
+    if (!selected.length) return;
+    removeHistoryItems(selected);
+  }
+
+  function clearMissingHistory() {
+    const missing = (folderState.renderedHistory || []).filter(item => item.exists === false);
+    if (!missing.length) return;
+    removeHistoryItems(missing);
+  }
+
+  function clearAllHistory() {
+    const list = folderState.renderedHistory || [];
+    if (!list.length) return;
+    if (!confirm(`确定清空全部 ${list.length} 条历史记录吗？（仅清除快捷列表记录，不会删除磁盘文件）`)) return;
+    removeHistoryItems(list);
+  }
+
+  function restoreHiddenWsHistory() {
+    localStorage.removeItem("pp_hidden_ws_dirs");
+    renderQuickHistoryList();
+  }
+
+  async function chooseAndLoadDir(dirPath) {
+    if (!dirPath) return;
+    logInput.value = dirPath;
+    closeFolderModal();
+    await loadLogs();
+  }
+
+  function escapeJs(s) {
+    return String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  }
+
+  // ==================== 上传与加载解析 ====================
+  async function uploadFiles() {
+    const input = document.getElementById("fileUpload");
+    if (!input.files.length) return;
+    const fd = new FormData();
+    for (const f of input.files) fd.append("files", f);
+    setStatus("正在上传日志文件...");
+    try {
+      const data = await safeFetchJson("/api/upload", { method: "POST", body: fd });
+      logInput.value = data.log_dir;
+      const metaTip = data.meta
+        ? ` → 自动归档至 ${data.meta.project_name}/${data.meta.license_plate}/${data.meta.log_date}_${data.meta.upload_time}`
+        : "";
+      setStatus(`上传完成 (${data.saved_files.join(", ")})${metaTip}，开始自动解析...`);
+      setStatus(`上传完成 (${data.saved_files.join(", ")})，开始自动解析...`);
+      await loadLogs();
+    } catch (e) {
+      setStatus("上传失败: " + e.message);
+      alert(e.message);
+    } finally {
+      input.value = "";
+    }
+  }
+
+  async function loadLogs() {
+    const toolDir = toolInput.value.trim();
+    const logDir = logInput.value.trim();
+    if (!toolDir || !logDir) return alert("请先填写工具目录并选择日志目录");
+    localStorage.setItem("pp_tool_dir", toolDir);
+    localStorage.setItem("pp_log_dir", logDir);
+    setStatus("正在加载/解析日志，请稍候...");
+    try {
+      const data = await safeFetchJson("/api/load", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          log_dir: logDir,
+          tool_dir: toolDir,
+          force_reparse: document.getElementById("forceReparse").checked
+        })
+      });
+      allTasks = data.tasks || [];
+      allCsvColumns = data.columns || [];
+      currentLogDir = data.log_dir;
+      logInput.value = data.log_dir;
+      localStorage.setItem("pp_log_dir", data.log_dir);
+      currentTask = null;
+      saveRecentDir(data.log_dir);
+      applyModeVisibility(data.has_csv !== false);
+      document.getElementById("summaryStats").textContent = `共 ${allTasks.length} 条任务 | CSV: ${data.csv_path}`;
+      setStatus("加载成功：下方已常驻载入完整 CSV，点击任意任务查看曲线与点云");
+      renderTable();
+
+      if (data.has_csv !== false) {
+        document.getElementById("summaryStats").textContent = `共 ${allTasks.length} 条任务 | CSV: ${data.csv_path}`;
+        setStatus("加载成功：下方已常驻载入完整 CSV，点击任意任务查看曲线与点云");
+        renderTable();
+        renderFullCsvOnce();
+      } else {
+        document.getElementById("summaryStats").textContent =
+          `无CSV降级模式 | 原文提取 ${allTasks.length} 条记录 | 发现 ${data.pcd_count ?? 0} 个 PCD`;
+        setStatus("当前日志未生成统计 CSV，已自动切换为「原文日志 + PCD 点云」模式（曲线与 CSV 窗口已保留）");
+        renderTable();
+      }
+      
+      renderFullCsvOnce();
+    } catch (e) {
+      setStatus("加载失败: " + e.message);
+      alert(e.message);
+    }
+  }
+
+
+  
+  // ==================== 常驻完整 CSV 表格模块 ====================
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function renderFullCsvOnce() {
+    const thead = document.getElementById("csvThead");
+    const tbody = document.getElementById("csvTbody");
+    const badge = document.getElementById("csvBadge");
+
+    if (!currentHasCsv) {
+      thead.innerHTML = "";
+      tbody.innerHTML = `<tr><td style="padding:14px;color:#64748b">当前日志未生成统计 CSV 文件（uto_precise_parking_all_logs_statistics.csv）</td></tr>`;
+      badge.textContent = "无 CSV";
+      return;
+    }
+
+    if (!allTasks.length || !allCsvColumns.length) {
+      thead.innerHTML = "";
+      tbody.innerHTML = `<tr><td style="padding:14px;color:#64748b">CSV 为空</td></tr>`;
+      badge.textContent = "0 行";
+      return;
+    }
+
+    const orderedCols = allCsvColumns.includes("task_seq")
+      ? ["task_seq", ...allCsvColumns.filter(c => c !== "task_seq")]
+      : [...allCsvColumns];
+
+    thead.innerHTML = `<tr>${orderedCols.map((c, i) =>
+      `<th class="${i === 0 ? "sticky-col" : ""}" title="${escapeHtml(c)}">${escapeHtml(c)}</th>`
+    ).join("")}</tr>`;
+
+    const frag = document.createDocumentFragment();
+    for (const row of allTasks) {
+      const tr = document.createElement("tr");
+      tr.className = "csv-row";
+      tr.dataset.rowIdx = row._row_idx;
+      tr.dataset.searchText = orderedCols.map(c => row[c] ?? "").join(" ").toLowerCase();
+      tr.innerHTML = orderedCols.map((c, i) => {
+        const val = row[c] === null || row[c] === undefined ? "" : String(row[c]);
+        return `<td class="${i === 0 ? "sticky-col" : ""}" title="${escapeHtml(val)}">${escapeHtml(val)}</td>`;
+      }).join("");
+      tr.onclick = () => selectTask(row);
+      frag.appendChild(tr);
+    }
+    tbody.innerHTML = "";
+    tbody.appendChild(frag);
+    badge.textContent = `${allTasks.length} 行 × ${orderedCols.length} 列`;
+    filterCsvTable();
+  }
+
+  function filterCsvTable() {
+    const kw = document.getElementById("csvSearch").value.trim().toLowerCase();
+    const rows = document.querySelectorAll("#csvTbody tr.csv-row");
+    let shown = 0;
+    rows.forEach(tr => {
+      const match = !kw || (tr.dataset.searchText || "").includes(kw);
+      tr.style.display = match ? "" : "none";
+      if (match) shown++;
+    });
+    if (allTasks.length) {
+      document.getElementById("csvBadge").textContent = kw
+        ? `筛选 ${shown} / ${allTasks.length} 行 × ${allCsvColumns.length} 列`
+        : `${allTasks.length} 行 × ${allCsvColumns.length} 列`;
+    }
+  }
+
+  function highlightCsvCurrentRowOnly(rowIdx) {
+    document.querySelectorAll("#csvTbody tr.csv-row.csv-current").forEach(el => el.classList.remove("csv-current"));
+    const target = document.querySelector(`#csvTbody tr.csv-row[data-row-idx="${rowIdx}"]`);
+    if (target) target.classList.add("csv-current");
+  }
+
+  function scrollCsvToCurrent() {
+    if (!currentTask) return;
+    const target = document.querySelector(`#csvTbody tr.csv-row[data-row-idx="${currentTask._row_idx}"]`);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function setCsvDockHeight(px) {
+    const dock = document.getElementById("csvDock");
+    dock.classList.remove("collapsed");
+    dock.style.height = px + "px";
+    resizeActiveViews();
+  }
+
+  function toggleCsvCollapse() {
+    const dock = document.getElementById("csvDock");
+    dock.classList.toggle("collapsed");
+    resizeActiveViews();
+  }
+
+  function resizeActiveViews() {
+    setTimeout(() => {
+      const plotDiv = document.getElementById("curvePlot");
+      if (currentTab === "curve" && plotDiv && plotDiv.data) Plotly.Plots.resize(plotDiv);
+      if (currentTab === "pcd") resizeThree();
+    }, 30);
+  }
+
+  (function initResizer() {
+    const resizer = document.getElementById("csvResizer");
+    const dock = document.getElementById("csvDock");
+    let dragging = false, startY = 0, startH = 0;
+    resizer.addEventListener("mousedown", e => {
+      dragging = true;
+      startY = e.clientY;
+      dock.classList.remove("collapsed");
+      startH = dock.getBoundingClientRect().height;
+      document.body.style.userSelect = "none";
+    });
+    window.addEventListener("mousemove", e => {
+      if (!dragging) return;
+      const newH = Math.max(80, Math.min(window.innerHeight - 260, startH - (e.clientY - startY)));
+      dock.style.height = newH + "px";
+    });
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      document.body.style.userSelect = "";
+      resizeActiveViews();
+    });
+  })();
+
+  // ==================== 左侧任务列表 ====================
+  function parseCsvTimeMs(s) {
+    if (!s) return null;
+    const m = String(s).match(/^(\d{4}-\d{2}-\d{2})-(\d{2}:\d{2}:\d{2})(?::(\d+))?/);
+    if (!m) return null;
+    return Date.parse(`${m[1]}T${m[2]}.${m[3] || "000"}`);
+  }
+
+  function isTimeInTask(query, task) {
+    if (!query) return false;
+    const q = query.trim();
+    const tb = String(task.task_begin_time || "");
+    const te = String(task.task_end_time || "");
+    if (tb.includes(q) || te.includes(q)) return true;
+    const norm = q.replace(" ", "T");
+    let qMs = Date.parse(norm);
+    if (isNaN(qMs) && /^\d{1,2}:\d{2}(:\d{2})?$/.test(q) && tb.length >= 10) {
+      const hhmm = q.length <= 5 ? q + ":00" : q;
+      qMs = Date.parse(`${tb.slice(0, 10)}T${hhmm.padStart(8, "0")}`);
+    }
+    const bMs = parseCsvTimeMs(tb), eMs = parseCsvTimeMs(te);
+    if (!isNaN(qMs) && bMs && eMs) {
+      return qMs >= bMs - 60000 && qMs <= eMs + 60000;
+    }
+    return false;
+  }
+
+  function badgeHtml(res) {
+    if (!res) return `<span class="badge badge-muted">空</span>`;
+    if (res.startsWith("Success")) return `<span class="badge badge-ok">${res}</span>`;
+    if (res.startsWith("Failure")) return `<span class="badge badge-fail">${res}</span>`;
+    return `<span class="badge badge-warn">${res.replace("None_PP_Reason--", "")}</span>`;
+  }
+
+  function renderTable() {
+    const tq = document.getElementById("timeQuery").value.trim();
+    const dq = document.getElementById("deviceQuery").value.trim().toLowerCase();
+    const tbody = document.getElementById("taskTbody");
+    tbody.innerHTML = "";
+
+    const rows = allTasks.filter(t => {
+      if (dq) {
+        const hay = `${t.target_device_id || ""} ${t.license_plate || ""} ${t.Precise_Parking_Results || ""} ${t.reset_reason || ""}`.toLowerCase();
+        if (!hay.includes(dq)) return false;
+      }
+      return true;
+    });
+
+    rows.sort((a, b) => (isTimeInTask(tq, b) ? 1 : 0) - (isTimeInTask(tq, a) ? 1 : 0));
+
+    for (const t of rows) {
+      const hit = isTimeInTask(tq, t);
+      const tr = document.createElement("tr");
+      tr.className = "task-row" + (hit ? " time-hit" : "") + (currentTask && currentTask._row_idx === t._row_idx ? " active" : "");
+      const bt = (t.task_begin_time || "").slice(11, 19);
+      const et = (t.task_end_time || "").slice(11, 19);
+      tr.innerHTML = `
+        <td>#${t.task_seq}</td>
+        <td>${(t.task_begin_time || "").slice(5, 10)}<br/>${bt} ~ ${et}</td>
+        <td>${t.license_plate || "-"} / ${t.target_device_id || "-"} / 道${t.lane_id ?? "-"}</td>
+        <td>${badgeHtml(t.Precise_Parking_Results)}</td>
+      `;
+      tr.onclick = () => selectTask(t);
+      tbody.appendChild(tr);
+    }
+  }
+
+function selectTask(task) {
+    currentTask = task;
+    renderTable();
+    if (currentHasCsv) {
+      highlightCsvCurrentRowOnly(task._row_idx);
+    }
+
+    const fields = [
+      ["次数 (task_seq)", task.task_seq],
+      ["项目名称 (project_name)", task.project_name],
+      ["日期/开始", task.task_begin_time],
+      ["结束时间", task.task_end_time],
+      ["车号 (license_plate)", task.license_plate],
+      ["车道 (lane_id)", task.lane_id],
+      ["箱型 (container_type)", task.container_type],
+      ["设备/作业", `${task.target_device_id || "-"} / ${task.work_status || "-"}`],
+      ["正倒/方向", `rev=${task.is_reverse ?? "-"} / dir=${task.driving_direction ?? "-"}`],
+      ["Reset 原因", task.reset_reason],
+      ["afterDisable 引导距离", task.guide_dist_afterDisable],
+      ["afterDisable match_x", task.match_x_afterDisable],
+      ["结果判定", task.Precise_Parking_Results || "NULL"],
+    ];
+    document.getElementById("metaCard").innerHTML = fields
+      .map(([k, v]) => `<div class="meta-item"><span>${k}: </span><strong>${v ?? "-"}</strong></div>`)
+      .join("");
+
+    if (currentHasCsv) {
+      loadCurve(task);
+    } else {
+      const plotDiv = document.getElementById("curvePlot");
+      Plotly.purge(plotDiv);
+      plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>当前日志未生成统计 CSV，暂无精停曲线数据</p>";
+      document.getElementById("curveInfo").textContent = "无曲线数据（当前为无 CSV 模式）";
+    }
+    loadPcds(task);
+    if (task.log_path) {
+      loadRawLog(task);
+    } else {
+      setRawLogPlaceholder("当前目录下无原文日志文件（仅存在 PCD 点云）");
+      document.getElementById("logPathLabel").textContent = "";
+    }
+  }
+
+  function switchTab(name, el) {
+    currentTab = name;
+    document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    el.classList.add("active");
+    document.getElementById("panel-" + name).classList.add("active");
+    resizeActiveViews();
+    if (name === "rawlog") syncRawLogViewportOnShow();
+  }
+
+  function toggleSidebar() {
+    const sidebar = document.getElementById("leftSidebar");
+    const btn = document.getElementById("btnToggleSidebar");
+    const collapsed = sidebar.classList.toggle("collapsed");
+    btn.textContent = collapsed ? "▶ 展开左侧栏" : "◀ 收起左侧栏";
+    resizeActiveViews();
+  }
+
+  function applyModeVisibility(hasCsv) {
+    currentHasCsv = !!hasCsv;
+    // 无论是否存在 CSV，均保留「1. 精停曲线」Tab 与底部完整 CSV 窗口
+    document.getElementById("tab-curve").style.display = "";
+    document.getElementById("csvResizer").style.display = "";
+    document.getElementById("csvDock").style.display = "";
+
+    if (!currentHasCsv) {
+      const plotDiv = document.getElementById("curvePlot");
+      if (plotDiv) {
+        Plotly.purge(plotDiv);
+        plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>当前日志未生成统计 CSV，暂无精停曲线数据</p>";
+      }
+      document.getElementById("curveInfo").textContent = "无曲线数据（当前为无 CSV 模式）";
+      renderFullCsvOnce();
+    }
+    resizeActiveViews();
+  }
+
+  // ==================== 曲线模块 ====================
+  async function loadCurve(task) {
+    const plotDiv = document.getElementById("curvePlot");
+    const infoEl = document.getElementById("curveInfo");
+    Plotly.purge(plotDiv);
+    plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>正在加载曲线...</p>";
+    infoEl.textContent = `加载第 #${task.task_seq} 次精停曲线中...`;
+
+    const params = new URLSearchParams({
+      log_dir: currentLogDir,
+      tool_dir: toolInput.value.trim(),
+      log_path: task.log_path || "",
+      task_seq: task.task_seq,
+      plot_cmd: task.plot_cmd || ""
+    });
+    try {
+      const data = await safeFetchJson("/api/curve?" + params);
+      plotDiv.innerHTML = "";
+      lastCurveLayout = JSON.parse(JSON.stringify(data.figure.layout));
+
+      await Plotly.newPlot(plotDiv, data.figure.data, data.figure.layout, {
+        responsive: true,
+        displaylogo: false,
+        doubleClick: "reset"
+      });
+
+      plotDiv.on("plotly_legenddoubleclick", () => {
+        setAllCurvesVisible(false);
+        return false;
+      });
+      plotDiv.on("plotly_doubleclick", () => {
+        resetCurveZoom();
+        return false;
+      });
+
+      infoEl.textContent = `已加载 ${data.figure.data.length} 条曲线 | 数据目录: ${data.task_dir}`;
+    } catch (e) {
+      plotDiv.innerHTML = `<p style="padding:18px;color:#dc2626">曲线加载失败: ${escapeHtml(e.message)}</p>`;
+      infoEl.textContent = "曲线加载失败";
+    }
+  }
+
+  function setAllCurvesVisible(visible) {
+    const plotDiv = document.getElementById("curvePlot");
+    if (!plotDiv || !plotDiv.data) return;
+    Plotly.restyle(plotDiv, { visible: visible ? true : "legendonly" });
+  }
+
+  function resetCurveZoom() {
+    const plotDiv = document.getElementById("curvePlot");
+    if (!plotDiv || !plotDiv.data) return;
+    const upd = { "xaxis.autorange": true };
+    if (lastCurveLayout && lastCurveLayout.yaxis && Array.isArray(lastCurveLayout.yaxis.range)) {
+      upd["yaxis.autorange"] = false;
+      upd["yaxis.range"] = [...lastCurveLayout.yaxis.range];
+    } else {
+      upd["yaxis.autorange"] = true;
+    }
+    if (lastCurveLayout && lastCurveLayout.yaxis2 && Array.isArray(lastCurveLayout.yaxis2.range)) {
+      upd["yaxis2.autorange"] = false;
+      upd["yaxis2.range"] = [...lastCurveLayout.yaxis2.range];
+    } else {
+      upd["yaxis2.autorange"] = true;
+    }
+    Plotly.relayout(plotDiv, upd);
+  }
+
+  function toggleCurveYAuto(auto) {
+    const plotDiv = document.getElementById("curvePlot");
+    if (!plotDiv || !plotDiv.data) return;
+    if (auto) {
+      Plotly.relayout(plotDiv, { "yaxis.autorange": true, "yaxis2.autorange": true });
+    } else {
+      resetCurveZoom();
+    }
+  }
+
+  // ==================== Three.js 3D 点云模块 ====================
+  let scene, camera, renderer, controls, pcdGroup;
+  let pcdObjects = [];
+  let pcdRadarFilter = "all";
+  let pcdColorMode = "radar";
+  let lastPcdDirs = [];
+  let afterDisableCompEnabled = false;
+  let extractedComp = null; // 后端提取的首次 disable_flag=1 时的 {found, x, yaw, curr_date, disable_line, ...}
+
+  const ROLE_COLORS = {
+    template: "#22c55e",
+    first_frame: "#eab308",
+    after_disable: "#f97316",
+    other: "#38bdf8",
+    custom: "#c084fc"
+  };
+  const COLOR_FRONT_RADAR = "#3b82f6";
+  const COLOR_REAR_RADAR  = "#ef4444";
+  const COLOR_OTHER_PTS   = "#94a3b8";
+
+  function initThree() {
+    if (renderer) return;
+    const wrap = document.getElementById("pcdCanvasWrap");
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b1120);
+    camera = new THREE.PerspectiveCamera(55, wrap.clientWidth / Math.max(1, wrap.clientHeight), 0.05, 1000);
+    camera.up.set(0, 0, 1);
+    camera.position.set(12, -12, 12);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+    wrap.appendChild(renderer.domElement);
+
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    const grid = new THREE.GridHelper(40, 40, 0x334155, 0x1e293b);
+    grid.rotation.x = Math.PI / 2;
+    scene.add(grid);
+    scene.add(new THREE.AxesHelper(3));
+
+    pcdGroup = new THREE.Group();
+    scene.add(pcdGroup);
+
+    window.addEventListener("resize", resizeThree);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => resizeThree()).observe(wrap);
+    }
+    (function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+  }
+
+  function resizeThree() {
+    if (!renderer) return;
+    const wrap = document.getElementById("pcdCanvasWrap");
+    if (!wrap.clientWidth || !wrap.clientHeight) return;
+    camera.aspect = wrap.clientWidth / wrap.clientHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+  }
+
+  function b64ToUint8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function buildPointsMesh(flatArr, colorHex) {
+    if (!flatArr.length) return null;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(flatArr), 3));
+    const mat = new THREE.PointsMaterial({
+      size: parseFloat(document.getElementById("pointSize").value),
+      color: new THREE.Color(colorHex)
+    });
+    return new THREE.Points(geom, mat);
+  }
+
+  function addPcdLayerToScene(layer) {
+    if (!layer.xyz_b64) return null;
+    const xyzBytes = b64ToUint8(layer.xyz_b64);
+    const floats = new Float32Array(xyzBytes.buffer);
+    const nPts = Math.floor(floats.length / 3);
+    const radarFlags = layer.radar_b64 ? b64ToUint8(layer.radar_b64) : new Uint8Array(nPts);
+
+    const frontCoords = [];
+    const rearCoords = [];
+    const otherCoords = [];
+
+    for (let i = 0; i < nPts; i++) {
+      const x = floats[i * 3], y = floats[i * 3 + 1], z = floats[i * 3 + 2];
+      const f = radarFlags[i] || 0;
+      if (f === 1) frontCoords.push(x, y, z);
+      else if (f === 2) rearCoords.push(x, y, z);
+      else otherCoords.push(x, y, z);
+    }
+
+    const roleColor = ROLE_COLORS[layer.role] || "#38bdf8";
+    const group = new THREE.Group();
+    const frontPts = buildPointsMesh(frontCoords, COLOR_FRONT_RADAR);
+    const rearPts  = buildPointsMesh(rearCoords, COLOR_REAR_RADAR);
+    const otherPts = buildPointsMesh(otherCoords, layer.role === "template" ? ROLE_COLORS.template : COLOR_OTHER_PTS);
+
+    if (frontPts) group.add(frontPts);
+    if (rearPts)  group.add(rearPts);
+    if (otherPts) group.add(otherPts);
+    pcdGroup.add(group);
+
+    const obj = { layer, group, frontPts, rearPts, otherPts, roleColor, checked: true };
+    pcdObjects.push(obj);
+    return obj;
+  }
+
+  function clearPcdScene() {
+    if (!pcdGroup) return;
+    for (const o of pcdObjects) {
+      [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
+        if (pts) { pts.geometry.dispose(); pts.material.dispose(); }
+      });
+      pcdGroup.remove(o.group);
+    }
+    pcdObjects = [];
+  }
+
+  function applyPcdDisplayState() {
+    for (const o of pcdObjects) {
+      o.group.visible = o.checked;
+      const isTemplate = o.layer.role === "template";
+      if (o.frontPts) {
+        o.frontPts.visible = isTemplate ? true : (pcdRadarFilter === "all" || pcdRadarFilter === "front");
+        o.frontPts.material.color.set(pcdColorMode === "radar" ? COLOR_FRONT_RADAR : o.roleColor);
+      }
+      if (o.rearPts) {
+        o.rearPts.visible = isTemplate ? true : (pcdRadarFilter === "all" || pcdRadarFilter === "rear");
+        o.rearPts.material.color.set(pcdColorMode === "radar" ? COLOR_REAR_RADAR : o.roleColor);
+      }
+      if (o.otherPts) {
+        o.otherPts.visible = isTemplate ? true : (pcdRadarFilter === "all");
+        o.otherPts.material.color.set(isTemplate ? ROLE_COLORS.template : (pcdColorMode === "radar" ? COLOR_OTHER_PTS : o.roleColor));
+      }
+    }
+    applyAfterDisableTransform();
+  }
+
+  function getActiveCompValues() {
+    const rawX = parseFloat(document.getElementById("compXInput").value);
+    const rawYaw = parseFloat(document.getElementById("compYawInput").value);
+    const invX = document.getElementById("compInvertX").checked ? -1 : 1;
+    const invYaw = document.getElementById("compInvertYaw").checked ? -1 : 1;
+    const xCm = (Number.isFinite(rawX) ? rawX : 0) * invX;
+    return {
+      xCm: xCm,
+      xMeter: xCm / 100.0, // 点云坐标系单位为 m，将日志中的 cm 换算为 m
+      yawDeg: (Number.isFinite(rawYaw) ? rawYaw : 0) * invYaw,
+    };
+  }
+
+  function applyAfterDisableTransform() {
+    const { xMeter, yawDeg } = getActiveCompValues();
+    const yawRad = yawDeg * Math.PI / 180.0;
+    for (const o of pcdObjects) {
+      if (o.layer.role === "after_disable" && afterDisableCompEnabled) {
+        // Three.js 局部矩阵顺序 M = T * R，即 p' = Rz(yaw) * p + [x(cm)/100, 0, 0]
+        o.group.position.set(xMeter, 0, 0);
+        o.group.rotation.set(0, 0, yawRad);
+      } else {
+        o.group.position.set(0, 0, 0);
+        o.group.rotation.set(0, 0, 0);
+      }
+      o.group.updateMatrixWorld(true);
+    }
+    updateCompUiState();
+  }
+
+  function updateCompUiState() {
+    const btn = document.getElementById("btnToggleComp");
+    if (!btn) return;
+    if (afterDisableCompEnabled) {
+      btn.textContent = "取消补偿 (已加载)";
+      btn.className = "btn btn-sm btn-success";
+    } else {
+      btn.textContent = "加载补偿";
+      btn.className = "btn btn-sm";
+    }
+  }
+
+  function toggleAfterDisableComp() {
+    afterDisableCompEnabled = !afterDisableCompEnabled;
+    applyAfterDisableTransform();
+    renderPcdInfoPanel(lastPcdDirs);
+  }
+
+  function onCompParamChanged() {
+    if (afterDisableCompEnabled) {
+      applyAfterDisableTransform();
+      renderPcdInfoPanel(lastPcdDirs);
+    }
+  }
+
+  function restoreExtractedComp() {
+    if (extractedComp && extractedComp.found) {
+      document.getElementById("compXInput").value = extractedComp.x;
+      document.getElementById("compYawInput").value = extractedComp.yaw;
+      document.getElementById("compInvertX").checked = false;
+      document.getElementById("compInvertYaw").checked = false;
+      if (afterDisableCompEnabled) {
+        applyAfterDisableTransform();
+        renderPcdInfoPanel(lastPcdDirs);
+      }
+    }
+  }
+
+  function findNextTaskLineNum(task) {
+    if (!task || !task.log_path || !task.task_line_num) return 0;
+    const curLine = Number(task.task_line_num);
+    let nextLine = 0;
+    for (const t of allTasks) {
+      if (t.log_path === task.log_path && Number(t.task_line_num) > curLine) {
+        const ln = Number(t.task_line_num);
+        if (nextLine === 0 || ln < nextLine) nextLine = ln;
+      }
+    }
+    return nextLine;
+  }
+
+  function selectAllPcdLayers(checked) {
+    pcdObjects.forEach((o, idx) => {
+      o.checked = checked;
+      const cb = document.getElementById(`pcd-cb-${idx}`);
+      if (cb) cb.checked = checked;
+    });
+    applyPcdDisplayState();
+  }
+
+  function toggleLayer(idx, visible) {
+    if (pcdObjects[idx]) {
+      pcdObjects[idx].checked = visible;
+      applyPcdDisplayState();
+    }
+  }
+
+  function setRadarFilter(mode) {
+    pcdRadarFilter = mode;
+    document.getElementById("btnFilterAll").className = "btn btn-sm btn-outline" + (mode === "all" ? " active-all" : "");
+    document.getElementById("btnFilterFront").className = "btn btn-sm btn-outline" + (mode === "front" ? " active-front" : "");
+    document.getElementById("btnFilterRear").className = "btn btn-sm btn-outline" + (mode === "rear" ? " active-rear" : "");
+    applyPcdDisplayState();
+  }
+
+  function setPcdColorMode(mode) {
+    pcdColorMode = mode;
+    document.getElementById("btnColorRadar").className = "btn btn-sm btn-outline" + (mode === "radar" ? " active-mode" : "");
+    document.getElementById("btnColorRole").className = "btn btn-sm btn-outline" + (mode === "role" ? " active-mode" : "");
+    applyPcdDisplayState();
+  }
+
+  function onRadarModeUiChange() {
+    const mode = document.getElementById("radarModeSelect").value;
+    document.getElementById("radarFieldInputs").style.display = mode === "field" ? "inline-flex" : "none";
+    document.getElementById("radarAxisInputs").style.display = mode === "axis" ? "inline-flex" : "none";
+  }
+
+  function getRadarQueryParams() {
+    return {
+      radar_mode: document.getElementById("radarModeSelect").value,
+      radar_field: document.getElementById("radarFieldSelect").value || "",
+      front_values: document.getElementById("radarFrontVals").value.trim(),
+      rear_values: document.getElementById("radarRearVals").value.trim(),
+      split_axis: document.getElementById("radarSplitAxis").value,
+      split_val: document.getElementById("radarSplitVal").value || "0",
+      swap_radar: document.getElementById("swapRadarCheck").checked ? "true" : "false",
+    };
+  }
+
+  function populateAvailablePcdFields() {
+    const sel = document.getElementById("radarFieldSelect");
+    const prev = sel.value;
+    const fieldMap = new Map();
+    for (const o of pcdObjects) {
+      for (const f of (o.layer.field_summary || [])) {
+        if (!fieldMap.has(f.name)) fieldMap.set(f.name, f);
+      }
+    }
+    sel.innerHTML = "";
+    if (!fieldMap.size) {
+      sel.innerHTML = `<option value="">(无附加字段)</option>`;
+      return;
+    }
+    for (const [name, meta] of fieldMap.entries()) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      const desc = meta.unique ? `[${meta.unique.join(",")}]` : (meta.info || `${meta.min}~${meta.max}`);
+      opt.textContent = `${name} ${desc}`;
+      sel.appendChild(opt);
+    }
+    if (prev && fieldMap.has(prev)) sel.value = prev;
+  }
+
+  function renderPcdInfoPanel(pcdDirs) {
+    lastPcdDirs = pcdDirs || lastPcdDirs;
+    document.getElementById("pcdLayerCount").textContent = `已加载图层 (${pcdObjects.length})`;
+    const info = document.getElementById("pcdInfo");
+    if (!pcdObjects.length) {
+      info.innerHTML = `<p style="color:#dc2626">未自动匹配到该次数的 PCD 文件。</p>
+        <p style="margin-top:6px;color:#64748b">已扫描含 PCD 的目录: ${lastPcdDirs.length ? lastPcdDirs.join("<br/>") : "整个日志包内未发现任何 .pcd 文件"}</p>
+        <p style="margin-top:6px;color:#64748b">可在上方下拉框手动选择 PCD 叠加查看。</p>`;
+      return;
+    }
+    info.innerHTML = pcdObjects.map((o, idx) => {
+      const l = o.layer;
+      const fieldsText = (l.fields || []).join(", ");
+      return `
+        <div class="layer-card">
+          <label style="cursor:pointer;font-weight:600;display:block;margin-bottom:4px">
+            <input type="checkbox" id="pcd-cb-${idx}" ${o.checked ? "checked" : ""} onchange="toggleLayer(${idx}, this.checked)" />
+            <span class="color-dot" style="background:${o.roleColor}"></span>[${escapeHtml(l.role)}]
+            ${l.role === "after_disable" && afterDisableCompEnabled
+              ? `<span class="badge badge-ok">已补偿 x=${getActiveCompValues().xCm.toFixed(3)}cm, yaw=${getActiveCompValues().yawDeg.toFixed(3)}°</span>`
+              : ""}
+          </label>
+          <div style="word-break:break-all;color:#334155;font-size:11.5px">${escapeHtml(l.filename)}</div>
+          <div style="margin-top:5px">
+            <span class="radar-pill pill-front">前(蓝): ${l.front_count ?? 0}</span>
+            <span class="radar-pill pill-rear">后(红): ${l.rear_count ?? 0}</span>
+            ${(l.other_count || 0) > 0 ? `<span class="radar-pill pill-other">其他: ${l.other_count}</span>` : ""}
+          </div>
+          <div style="color:#64748b;margin-top:4px;font-size:11px;line-height:1.45">
+            来源: ${escapeHtml(l.source || "手动加载")} (${escapeHtml(l.dir || "-")})<br/>
+            总点数: ${l.point_count} | 格式: ${escapeHtml(l.format || "-")}<br/>
+            依据: ${escapeHtml(l.radar_rule || "-")}<br/>
+            字段: ${escapeHtml(fieldsText || "-")}<br/>
+            质心: (${(l.centroid || []).join(", ")})
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function updatePointSize(val) {
+    const sz = parseFloat(val);
+    pcdObjects.forEach(o => {
+      [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
+        if (pts) pts.material.size = sz;
+      });
+    });
+  }
+
+  function getSceneCenter() {
+    if (!pcdObjects.length) return new THREE.Vector3(0, 0, 0);
+    return new THREE.Box3().setFromObject(pcdGroup).getCenter(new THREE.Vector3());
+  }
+
+  function setCameraView(mode) {
+    if (!camera) return;
+    const c = getSceneCenter();
+    controls.target.copy(c);
+    if (mode === "top") camera.position.set(c.x, c.y - 0.01, c.z + 25);
+    else if (mode === "side") camera.position.set(c.x, c.y - 25, c.z);
+    else if (mode === "front") camera.position.set(c.x + 25, c.y, c.z);
+    else camera.position.set(c.x + 15, c.y - 15, c.z + 15);
+    controls.update();
+  }
+
+  function reloadCurrentPcds() {
+    if (currentTask) loadPcds(currentTask, true);
+  }
+
+  async function loadPcds(task, keepCamera = false) {
+    initThree();
+    clearPcdScene();
+    if (!keepCamera) {
+      afterDisableCompEnabled = false;
+    }
+    updateCompUiState();
+    document.getElementById("pcdInfo").innerHTML = "正在检索并解析 PCD...";
+    document.getElementById("compStatusText").textContent = "正在检索 disable_flag=1 时刻的 x / yaw...";
+
+    const params = new URLSearchParams({
+      log_dir: currentLogDir,
+      task_seq: task.task_seq,
+      task_begin_time: task.task_begin_time || "",
+      task_end_time: task.task_end_time || "",
+      log_path: task.log_path || "",
+      task_line_num: task.task_line_num || 1,
+      next_task_line_num: findNextTaskLineNum(task),
+      no_csv: currentHasCsv ? "false" : "true",
+      ...getRadarQueryParams()
+    });
+    try {
+      const data = await safeFetchJson("/api/pcds?" + params);
+      extractedComp = data.compensation || null;
+
+      if (extractedComp && extractedComp.found) {
+        if (!keepCamera) {
+          document.getElementById("compXInput").value = extractedComp.x;
+          document.getElementById("compYawInput").value = extractedComp.yaw;
+        }
+        document.getElementById("compStatusText").textContent =
+          `已匹配首次 disable_flag=1 时刻: ${extractedComp.curr_date || "-"} (行 ${extractedComp.disable_line})`;
+      } else {
+        if (!keepCamera) {
+          document.getElementById("compXInput").value = 0;
+          document.getElementById("compYawInput").value = 0;
+        }
+        document.getElementById("compStatusText").textContent =
+          (extractedComp && extractedComp.reason) ? extractedComp.reason : "未检测到 disable_flag=1";
+      }
+
+      const sel = document.getElementById("extraPcdSelect");
+      sel.innerHTML = `<option value="">-- 补选其他 PCD (${data.all_pcd_files.length}) --</option>`;
+      data.all_pcd_files.forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p;
+        opt.textContent = p.split("/").slice(-2).join("/");
+        sel.appendChild(opt);
+      });
+      data.layers.forEach(layer => { if (!layer.error) addPcdLayerToScene(layer); });
+      populateAvailablePcdFields();
+      applyPcdDisplayState();
+      renderPcdInfoPanel(data.pcd_dirs);
+      if (!keepCamera) setCameraView("top");
+    } catch (e) {
+      document.getElementById("pcdInfo").innerHTML = `<p style="color:#dc2626">${escapeHtml(e.message)}</p>`;
+      document.getElementById("compStatusText").textContent = "补偿提取失败";
+    }
+  }
+
+  async function addExtraPcd() {
+    const p = document.getElementById("extraPcdSelect").value;
+    if (!p) return;
+    try {
+      const params = new URLSearchParams({ path: p, ...getRadarQueryParams() });
+      const layer = await safeFetchJson("/api/pcd_single?" + params);
+      addPcdLayerToScene(layer);
+      populateAvailablePcdFields();
+      applyPcdDisplayState();
+      renderPcdInfoPanel(lastPcdDirs);
+      setCameraView("top");
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
+  // ==================== 全文原文日志（虚拟滚动 + 关键词定位） ====================
+  function setRawLogPlaceholder(msg) {
+    rawLogState.logPath = "";
+    rawLogState.totalLines = 0;
+    rawLogState.lines = [];
+    rawLogState.pendingJumpLine = null;
+    rawLogState.matchLine = 0;
+    const spacer = document.getElementById("logSpacer");
+    const rowsEl = document.getElementById("logRows");
+    if (spacer) { spacer.style.height = "auto"; spacer.style.width = "100%"; }
+    if (rowsEl) { rowsEl.style.transform = "translateY(0px)"; rowsEl.textContent = msg; }
+    const stat = document.getElementById("logSearchStat");
+    if (stat) stat.textContent = "";
+  }
+
+  function initRawLogScrollEvents() {
+    if (rawLogState.initedEvents) return;
+    rawLogState.initedEvents = true;
+    const vp = document.getElementById("logContent");
+
+    vp.addEventListener("scroll", () => {
+      if (rawLogState.suppressScroll || rawLogState.totalLines <= 0) return;
+      const metrics = getRawLogMetrics();
+      const newTop = scrollTopToLine(vp.scrollTop, metrics);
+      rawLogState.topLine = newTop;
+      updateRawLogRowsTransform(metrics);
+      ensureRawLogSliceForTopLine(newTop, metrics, false);
+    });
+
+    // 当文件超百万行启用比例映射时，接管纵向滚轮保持每次平滑滚动 4 行
+    vp.addEventListener("wheel", (e) => {
+      if (rawLogState.totalLines <= 0 || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const metrics = getRawLogMetrics();
+      if (!metrics.isScaled) return;
+      e.preventDefault();
+      const step = Math.sign(e.deltaY) * Math.max(2, Math.min(12, Math.round(Math.abs(e.deltaY) / 25)));
+      const nextTop = Math.max(1, Math.min(metrics.maxFirstLine, rawLogState.topLine + step));
+      setRawLogTopLine(nextTop, metrics, false);
+    }, { passive: false });
+  }
+
+  function getRawLogMetrics() {
+    const vp = document.getElementById("logContent");
+    const viewportH = Math.max(180, vp ? vp.clientHeight : 400);
+    const visibleRows = Math.max(1, Math.ceil(viewportH / LOG_ROW_H));
+    const total = Math.max(1, rawLogState.totalLines);
+    const rawTotalH = total * LOG_ROW_H;
+    const isScaled = rawTotalH > LOG_MAX_SPACER_H;
+    const spacerH = isScaled ? LOG_MAX_SPACER_H : Math.max(viewportH, rawTotalH);
+    const maxScrollTop = Math.max(1, spacerH - viewportH);
+    const maxFirstLine = Math.max(1, total - visibleRows + 1);
+    return { vp, viewportH, visibleRows, total, isScaled, spacerH, maxScrollTop, maxFirstLine };
+  }
+
+  function scrollTopToLine(scrollTop, m) {
+    if (!m.isScaled) {
+      return Math.max(1, Math.min(m.maxFirstLine, Math.floor(scrollTop / LOG_ROW_H) + 1));
+    }
+    const ratio = Math.max(0, Math.min(1, scrollTop / m.maxScrollTop));
+    return Math.max(1, Math.min(m.maxFirstLine, 1 + Math.round(ratio * (m.maxFirstLine - 1))));
+  }
+
+  function lineToScrollTop(topLine, m) {
+    const clamped = Math.max(1, Math.min(m.maxFirstLine, topLine));
+    if (!m.isScaled) return (clamped - 1) * LOG_ROW_H;
+    if (m.maxFirstLine <= 1) return 0;
+    return Math.round(((clamped - 1) / (m.maxFirstLine - 1)) * m.maxScrollTop);
+  }
+
+  function updateRawLogRowsTransform(m) {
+    const rowsEl = document.getElementById("logRows");
+    if (!rowsEl || !rawLogState.lines.length) return;
+    let offsetY = 0;
+    if (!m.isScaled) {
+      offsetY = (rawLogState.cacheStart - 1) * LOG_ROW_H;
+    } else {
+      offsetY = Math.max(0, m.vp.scrollTop - (rawLogState.topLine - rawLogState.cacheStart) * LOG_ROW_H);
+    }
+    rowsEl.style.transform = `translateY(${offsetY}px)`;
+  }
+
+  function setRawLogTopLine(topLine, metrics, immediateFetch) {
+    const m = metrics || getRawLogMetrics();
+    const clamped = Math.max(1, Math.min(m.maxFirstLine, topLine));
+    rawLogState.topLine = clamped;
+    const targetScroll = lineToScrollTop(clamped, m);
+
+    rawLogState.suppressScroll = true;
+    m.vp.scrollTop = targetScroll;
+    requestAnimationFrame(() => { rawLogState.suppressScroll = false; });
+
+    updateRawLogRowsTransform(m);
+    ensureRawLogSliceForTopLine(clamped, m, immediateFetch);
+  }
+
+  function jumpToLogLine(targetLine) {
+    if (!rawLogState.totalLines) return;
+    const vp = document.getElementById("logContent");
+    if (!vp || vp.clientHeight === 0) {
+      rawLogState.pendingJumpLine = targetLine;
+      return;
+    }
+    rawLogState.pendingJumpLine = null;
+    const m = getRawLogMetrics();
+    const spacer = document.getElementById("logSpacer");
+    spacer.style.height = m.spacerH + "px";
+    // 让目标行显示在视口上 1/3 处，方便看清上下上下文
+    const topLine = Math.max(1, Math.min(m.maxFirstLine, targetLine - Math.floor(m.visibleRows / 3)));
+    setRawLogTopLine(topLine, m, true);
+  }
+
+  function jumpToTaskAnchorLine() {
+    if (rawLogState.totalLines > 0) jumpToLogLine(rawLogState.anchor);
+  }
+
+  function syncRawLogViewportOnShow() {
+    if (!rawLogState.totalLines) return;
+    setTimeout(() => {
+      const m = getRawLogMetrics();
+      const spacer = document.getElementById("logSpacer");
+      if (spacer) spacer.style.height = m.spacerH + "px";
+      if (rawLogState.pendingJumpLine !== null) {
+        jumpToLogLine(rawLogState.pendingJumpLine);
+      } else {
+        setRawLogTopLine(rawLogState.topLine, m, false);
+      }
+    }, 20);
+  }
+
+  function ensureRawLogSliceForTopLine(topLine, m, immediate) {
+    if (!rawLogState.logPath) return;
+    const needStart = Math.max(1, topLine - 25);
+    const needEnd = Math.min(rawLogState.totalLines, topLine + m.visibleRows + 25);
+    if (rawLogState.lines.length && needStart >= rawLogState.cacheStart && needEnd <= rawLogState.cacheEnd) {
+      return;
+    }
+    const runFetch = () => fetchRawLogSlice(Math.max(1, topLine - 150));
+    if (rawLogState.scrollTimer) clearTimeout(rawLogState.scrollTimer);
+    if (immediate) {
+      runFetch();
+    } else {
+      rawLogState.scrollTimer = setTimeout(runFetch, 35);
+    }
+  }
+
+  async function fetchRawLogSlice(startLine) {
+    const reqId = ++rawLogState.sliceSeq;
+    const loadSeq = rawLogState.loadSeq;
+    try {
+      const params = new URLSearchParams({
+        log_path: rawLogState.logPath,
+        start_line: startLine,
+        count: LOG_SLICE_COUNT,
+      });
+      const data = await safeFetchJson("/api/raw_log_slice?" + params);
+      if (reqId !== rawLogState.sliceSeq || loadSeq !== rawLogState.loadSeq) return;
+      rawLogState.lines = data.lines || [];
+      rawLogState.cacheStart = data.start_line || 1;
+      rawLogState.cacheEnd = data.end_line || 0;
+      renderRawLog();
+    } catch (e) {
+      console.error("加载日志切片失败:", e);
+    }
+  }
+
+  async function loadRawLog(task) {
+    initRawLogScrollEvents();
+    const mySeq = ++rawLogState.loadSeq;
+    rawLogState.matchLine = 0;
+    rawLogState.lastSearchKw = "";
+    document.getElementById("logSearchStat").textContent = "";
+    setRawLogPlaceholder("正在建立全文日志索引并定位任务起始行...");
+
+    const params = new URLSearchParams({
+      log_dir: currentLogDir,
+      log_path: task.log_path || "",
+      line_num: task.task_line_num || 1,
+      count: LOG_SLICE_COUNT,
+    });
+    try {
+      const data = await safeFetchJson("/api/raw_log?" + params);
+      if (mySeq !== rawLogState.loadSeq) return;
+      rawLogState.logPath = data.log_path;
+      rawLogState.totalLines = data.total_lines || 0;
+      rawLogState.anchor = data.anchor_line || 1;
+      rawLogState.cacheStart = data.start_line || 1;
+      rawLogState.cacheEnd = data.end_line || 0;
+      rawLogState.lines = data.lines || [];
+
+      document.getElementById("logPathLabel").textContent =
+        `${data.log_path} (共 ${rawLogState.totalLines.toLocaleString()} 行 | 起始行 ${rawLogState.anchor})`;
+
+      const m = getRawLogMetrics();
+      document.getElementById("logSpacer").style.height = m.spacerH + "px";
+      renderRawLog();
+      jumpToLogLine(rawLogState.anchor);
+    } catch (e) {
+      if (mySeq !== rawLogState.loadSeq) return;
+      setRawLogPlaceholder("日志加载失败: " + e.message);
+    }
+  }
+
+  function highlightLineText(rawText, keyword) {
+    if (!keyword) return escapeHtml(rawText);
+    const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(escapedKw, "gi");
+    let out = "";
+    let lastIdx = 0;
+    let m;
+    while ((m = re.exec(rawText)) !== null) {
+      if (m[0].length === 0) break;
+      out += escapeHtml(rawText.slice(lastIdx, m.index));
+      out += `<mark class="log-mark">${escapeHtml(m[0])}</mark>`;
+      lastIdx = m.index + m[0].length;
+    }
+    out += escapeHtml(rawText.slice(lastIdx));
+    return out;
+  }
+
+  function renderRawLog() {
+    const rowsEl = document.getElementById("logRows");
+    const spacer = document.getElementById("logSpacer");
+    const vp = document.getElementById("logContent");
+    if (!rowsEl || !rawLogState.lines.length) return;
+
+    const kw = document.getElementById("logKeyword").value.trim();
+    const padWidth = Math.max(7, String(rawLogState.totalLines).length);
+
+    rowsEl.innerHTML = rawLogState.lines.map(r => {
+      let cls = "log-row";
+      if (r.line === rawLogState.anchor) cls += " log-anchor";
+      if (r.line === rawLogState.matchLine) cls += " log-hit-line";
+      const numStr = String(r.line).padStart(padWidth, " ");
+      return `<div class="${cls}">${numStr} | ${highlightLineText(r.text, kw)}</div>`;
+    }).join("");
+
+    const m = getRawLogMetrics();
+    updateRawLogRowsTransform(m);
+    if (spacer && vp) {
+      spacer.style.width = Math.max(vp.clientWidth, rowsEl.scrollWidth + 24) + "px";
+    }
+  }
+
+  function onLogKeywordInput() {
+    // 实时高亮可见行中的关键词，但绝不过滤或隐藏任何非匹配行
+    rawLogState.matchLine = 0;
+    const kw = document.getElementById("logKeyword").value.trim();
+    if (!kw) {
+      rawLogState.lastSearchKw = "";
+      document.getElementById("logSearchStat").textContent = "";
+    }
+    renderRawLog();
+  }
+
+  function onLogKeywordKeydown(e) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const kw = document.getElementById("logKeyword").value.trim();
+    if (!kw) return;
+    if (kw !== rawLogState.lastSearchKw) {
+      searchRawLog("nearest");
+    } else {
+      searchRawLog(e.shiftKey ? "prev" : "next");
+    }
+  }
+
+  async function searchRawLog(mode) {
+    const kw = document.getElementById("logKeyword").value.trim();
+    const statEl = document.getElementById("logSearchStat");
+    if (!kw) {
+      rawLogState.matchLine = 0;
+      rawLogState.lastSearchKw = "";
+      statEl.textContent = "";
+      renderRawLog();
+      return;
+    }
+    if (!rawLogState.logPath) return;
+
+    const fromLine = (mode === "next" || mode === "prev") && rawLogState.matchLine > 0
+      ? rawLogState.matchLine
+      : (rawLogState.topLine || rawLogState.anchor || 1);
+
+    statEl.textContent = "检索全文中...";
+    try {
+      const params = new URLSearchParams({
+        log_path: rawLogState.logPath,
+        keyword: kw,
+        from_line: fromLine,
+        mode: mode,
+      });
+      const res = await safeFetchJson("/api/raw_log_search?" + params);
+      rawLogState.lastSearchKw = kw;
+      if (!res.total) {
+        rawLogState.matchLine = 0;
+        statEl.textContent = "全文无匹配";
+        renderRawLog();
+        return;
+      }
+      rawLogState.matchLine = res.line;
+      statEl.textContent = `第 ${res.match_index} / ${res.total} 处 (行 ${res.line})`;
+      jumpToLogLine(res.line);
+      renderRawLog();
+    } catch (e) {
+      statEl.textContent = "搜索失败: " + e.message;
+    }
+  }
+</script>
+</body>
+</html>
