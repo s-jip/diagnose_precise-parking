@@ -215,6 +215,7 @@
             <button class="btn btn-sm btn-secondary" onclick="setCameraView('side')">侧视图 (XZ)</button>
             <button class="btn btn-sm btn-secondary" onclick="setCameraView('front')">正视图 (YZ)</button>
             <button class="btn btn-sm btn-secondary" onclick="setCameraView('iso')">3D 复位</button>
+            <button class="btn btn-sm btn-outline active-mode" id="btnToggleProj" onclick="toggleCameraProjection()">正交视角 (CC)</button>
             <span class="divider"></span>
             <button class="btn btn-sm btn-secondary" onclick="selectAllPcdLayers(true)">全选点云</button>
             <button class="btn btn-sm btn-secondary" onclick="selectAllPcdLayers(false)">全不选点云</button>
@@ -1193,7 +1194,9 @@ function selectTask(task) {
   }
 
   // ==================== Three.js 3D 点云模块（完整修复版） ====================
-  let scene, camera, renderer, controls, pcdGroup, measureGroup;
+  let scene, camera, orthoCamera, perspCamera, renderer, controls, pcdGroup, measureGroup;
+  let cameraProjection = "ortho"; // 默认正交投影，与 CloudCompare 一致
+  const ORTHO_BASE_HALF_H = 15;
   let pcdObjects = [];
   let pcdRadarFilter = "all";
   let pcdColorMode = "radar";
@@ -1220,12 +1223,29 @@ function selectTask(task) {
     if (!wrap) throw new Error("未找到 #pcdCanvasWrap 容器");
     const w = Math.max(1, wrap.clientWidth);
     const h = Math.max(1, wrap.clientHeight);
+    const aspect = w / h;
 
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1120);
-    camera = new THREE.PerspectiveCamera(55, w / h, 0.05, 1000);
-    camera.up.set(0, 0, 1);
-    camera.position.set(12, -12, 12);
+
+    // 默认正交相机（无近大远小畸变，与 CloudCompare 一致）
+    orthoCamera = new THREE.OrthographicCamera(
+      -ORTHO_BASE_HALF_H * aspect,
+       ORTHO_BASE_HALF_H * aspect,
+       ORTHO_BASE_HALF_H,
+      -ORTHO_BASE_HALF_H,
+      -500,
+       2000
+    );
+    orthoCamera.up.set(0, 0, 1);
+    orthoCamera.position.set(0, -0.001, 80);
+
+    // 备用透视相机（可一键切换）
+    perspCamera = new THREE.PerspectiveCamera(55, aspect, 0.05, 1000);
+    perspCamera.up.set(0, 0, 1);
+    perspCamera.position.set(12, -12, 12);
+
+    camera = cameraProjection === "ortho" ? orthoCamera : perspCamera;
 
     renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(w, h);
@@ -1233,6 +1253,8 @@ function selectTask(task) {
 
     controls = new THREE.OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.minZoom = 0.05;
+    controls.maxZoom = 200;
 
     const grid = new THREE.GridHelper(40, 40, 0x334155, 0x1e293b);
     grid.rotation.x = Math.PI / 2;
@@ -1262,8 +1284,18 @@ function selectTask(task) {
     if (!renderer) return;
     const wrap = document.getElementById("pcdCanvasWrap");
     if (!wrap || !wrap.clientWidth || !wrap.clientHeight) return;
-    camera.aspect = wrap.clientWidth / wrap.clientHeight;
-    camera.updateProjectionMatrix();
+    const aspect = wrap.clientWidth / wrap.clientHeight;
+    if (orthoCamera) {
+      orthoCamera.left = -ORTHO_BASE_HALF_H * aspect;
+      orthoCamera.right = ORTHO_BASE_HALF_H * aspect;
+      orthoCamera.top = ORTHO_BASE_HALF_H;
+      orthoCamera.bottom = -ORTHO_BASE_HALF_H;
+      orthoCamera.updateProjectionMatrix();
+    }
+    if (perspCamera) {
+      perspCamera.aspect = aspect;
+      perspCamera.updateProjectionMatrix();
+    }
     renderer.setSize(wrap.clientWidth, wrap.clientHeight);
   }
 
@@ -1274,12 +1306,18 @@ function selectTask(task) {
     return bytes;
   }
 
+  function getEffectivePointSize(sliderVal) {
+    const v = parseFloat(sliderVal);
+    const safeVal = Number.isFinite(v) ? v : 0.08;
+    return cameraProjection === "ortho" ? Math.max(1.5, safeVal * 30) : safeVal;
+  }
+
   function buildPointsMesh(flatArr, colorHex) {
     if (!flatArr.length) return null;
     const geom = new THREE.BufferGeometry();
     geom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(flatArr), 3));
     const mat = new THREE.PointsMaterial({
-      size: parseFloat(document.getElementById("pointSize").value),
+      size: getEffectivePointSize(document.getElementById("pointSize").value),
       color: new THREE.Color(colorHex)
     });
     return new THREE.Points(geom, mat);
@@ -1548,7 +1586,7 @@ function selectTask(task) {
   }
 
   function updatePointSize(val) {
-    const sz = parseFloat(val);
+    const sz = getEffectivePointSize(val);
     pcdObjects.forEach(o => {
       [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
         if (pts) pts.material.size = sz;
@@ -1561,15 +1599,79 @@ function selectTask(task) {
     return new THREE.Box3().setFromObject(pcdGroup).getCenter(new THREE.Vector3());
   }
 
+  function getViewVisibleHeight() {
+    if (!camera || !controls) return 20;
+    if (camera.isOrthographicCamera) {
+      return (camera.top - camera.bottom) / Math.max(camera.zoom, 1e-4);
+    }
+    const dist = camera.position.distanceTo(controls.target);
+    return 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+  }
+
   function setCameraView(mode) {
-    if (!camera) return;
-    const c = getSceneCenter();
+    if (!camera || !controls) return;
+    const box = pcdObjects.length ? new THREE.Box3().setFromObject(pcdGroup) : null;
+    const c = (box && !box.isEmpty()) ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3(0, 0, 0);
+    const size = (box && !box.isEmpty()) ? box.getSize(new THREE.Vector3()) : new THREE.Vector3(20, 20, 6);
+    const maxDim = Math.max(size.x, size.y, size.z, 8);
+    const dist = camera.isOrthographicCamera ? Math.max(80, maxDim * 2.5) : Math.max(25, maxDim * 1.4);
+
     controls.target.copy(c);
-    if (mode === "top") camera.position.set(c.x, c.y - 0.01, c.z + 25);
-    else if (mode === "side") camera.position.set(c.x, c.y - 25, c.z);
-    else if (mode === "front") camera.position.set(c.x + 25, c.y, c.z);
-    else camera.position.set(c.x + 15, c.y - 15, c.z + 15);
+    if (mode === "top") camera.position.set(c.x, c.y - 0.001, c.z + dist);
+    else if (mode === "side") camera.position.set(c.x, c.y - dist, c.z);
+    else if (mode === "front") camera.position.set(c.x + dist, c.y, c.z);
+    else camera.position.set(c.x + dist * 0.6, c.y - dist * 0.6, c.z + dist * 0.6);
+
+    if (camera.isOrthographicCamera) {
+      const wrap = document.getElementById("pcdCanvasWrap");
+      const aspect = (wrap && wrap.clientHeight) ? (wrap.clientWidth / wrap.clientHeight) : 1;
+      let needW = maxDim, needH = maxDim;
+      if (mode === "top") { needW = Math.max(size.x, 4); needH = Math.max(size.y, 4); }
+      else if (mode === "side") { needW = Math.max(size.x, 4); needH = Math.max(size.z, 4); }
+      else if (mode === "front") { needW = Math.max(size.y, 4); needH = Math.max(size.z, 4); }
+      const zoomH = (ORTHO_BASE_HALF_H * 2) / (needH * 1.25);
+      const zoomW = (ORTHO_BASE_HALF_H * 2 * aspect) / (needW * 1.25);
+      camera.zoom = Math.max(0.1, Math.min(50, Math.min(zoomH, zoomW)));
+      camera.updateProjectionMatrix();
+    }
     controls.update();
+  }
+
+  function toggleCameraProjection() {
+    if (!orthoCamera || !perspCamera || !controls) return;
+    const target = controls.target.clone();
+    const viewDir = camera.position.clone().sub(target);
+    const oldDist = Math.max(viewDir.length(), 1);
+    viewDir.normalize();
+    const visH = getViewVisibleHeight();
+
+    if (cameraProjection === "ortho") {
+      cameraProjection = "persp";
+      const newDist = Math.max(2, visH / (2 * Math.tan(THREE.MathUtils.degToRad(perspCamera.fov * 0.5))));
+      perspCamera.position.copy(target).addScaledVector(viewDir, newDist);
+      perspCamera.zoom = 1;
+      perspCamera.updateProjectionMatrix();
+      camera = perspCamera;
+    } else {
+      cameraProjection = "ortho";
+      const orthoDist = Math.max(80, oldDist);
+      orthoCamera.position.copy(target).addScaledVector(viewDir, orthoDist);
+      orthoCamera.zoom = Math.max(0.05, Math.min(200, (ORTHO_BASE_HALF_H * 2) / Math.max(visH, 0.2)));
+      orthoCamera.updateProjectionMatrix();
+      camera = orthoCamera;
+    }
+
+    controls.object = camera;
+    controls.target.copy(target);
+    controls.update();
+    updatePointSize(document.getElementById("pointSize").value);
+    updateMeasureMarkerScale();
+
+    const btn = document.getElementById("btnToggleProj");
+    if (btn) {
+      btn.textContent = cameraProjection === "ortho" ? "正交视角 (CC)" : "透视视角";
+      btn.className = "btn btn-sm btn-outline" + (cameraProjection === "ortho" ? " active-mode" : "");
+    }
   }
 
   // ==================== 两点选点测距模块（类似 CloudCompare） ====================
@@ -1644,12 +1746,12 @@ function selectTask(task) {
 
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(ndc, camera);
-    const camDist = camera.position.distanceTo(controls.target);
-    raycaster.params.Points.threshold = Math.max(0.03, Math.min(0.6, camDist * 0.015));
+    const visH = getViewVisibleHeight();
+    raycaster.params.Points.threshold = Math.max(0.005, Math.min(0.8, visH * 0.015));
 
     let hits = raycaster.intersectObjects(targets, false);
     if (!hits.length) {
-      raycaster.params.Points.threshold = Math.max(0.08, Math.min(1.2, camDist * 0.03));
+      raycaster.params.Points.threshold = Math.max(0.015, Math.min(1.5, visH * 0.03));
       hits = raycaster.intersectObjects(targets, false);
     }
     if (!hits.length) {
@@ -1712,8 +1814,8 @@ function selectTask(task) {
 
   function updateMeasureMarkerScale() {
     if (!measureGroup || !camera || !controls) return;
-    const dist = camera.position.distanceTo(controls.target);
-    const r = Math.max(0.02, Math.min(0.22, dist * 0.0075));
+    const visH = getViewVisibleHeight();
+    const r = Math.max(0.005, Math.min(0.3, visH * 0.008));
     for (const child of measureGroup.children) {
       if (child.userData && child.userData.isMeasureMarker) {
         child.scale.setScalar(r);
