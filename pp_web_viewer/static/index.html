@@ -1372,7 +1372,7 @@ function selectTask(task) {
     for (const o of pcdObjects) {
       if (o.layer.role === "after_disable" && afterDisableCompEnabled) {
         o.group.position.set(xMeter, 0, 0);
-        o.group.rotation.set(0, 0, yawRad);
+        o.group.rotation.set(yawRad, 0, 0);
       } else {
         o.group.position.set(0, 0, 0);
         o.group.rotation.set(0, 0, 0);
