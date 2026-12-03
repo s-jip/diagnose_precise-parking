@@ -1,18 +1,18 @@
 #离线版本需要将index.html文件开头的网络请求的三行注释掉，原来的注释解除
 
-#前端离线
+#前端离线（视情况而定，不是所有修改都需要）
 mkdir -p static/vendor
 curl -L "https://cdn.plot.ly/plotly-2.32.0.min.js" -o static/vendor/plotly-2.32.0.min.js
 curl -L "https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js" -o static/vendor/three.min.js
 curl -L "https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" -o static/vendor/OrbitControls.js
 ls -lh static/vendor/
 
-#补充离线环境
+#补充离线环境（视情况而定，不是所有修改都需要）
 cd ~/pp_viewer_release
 mkdir -p offline_pkgs
 pip download -r requirements.txt -d ./offline_pkgs
 
-#打包（视情况而定，不是都需要打包）
+#打包（视情况而定，不是所有修改都需要）
 chmod +x ~/pp_viewer_release/install_offline.sh ~/pp_viewer_release/start.sh
 cd ~
 tar -czvf pp_viewer_offline.tar.gz pp_viewer_release
