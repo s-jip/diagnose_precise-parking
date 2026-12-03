@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>精停问题可视化分析台</title>
+  <!-- <script src="/static/vendor/plotly-2.32.0.min.js"></script>
+  <script src="/static/vendor/three.min.js"></script>
+  <script src="/static/vendor/OrbitControls.js"></script> -->
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -435,6 +438,43 @@
   const logInput = document.getElementById("logDir");
   toolInput.value = localStorage.getItem("pp_tool_dir") || "/home/uto/analysis_tool/src/read_log_tool";
   logInput.value = localStorage.getItem("pp_log_dir") || "";
+
+  // 在「工具目录」输入框修改时实时自动保留
+  toolInput.addEventListener("input", () => {
+    localStorage.setItem("pp_tool_dir", toolInput.value.trim());
+  });
+
+  // 修改完成（回车或失焦）后校验路径是否存在
+  toolInput.addEventListener("change", async () => {
+    const val = toolInput.value.trim();
+    localStorage.setItem("pp_tool_dir", val);
+    if (!val) return;
+    try {
+      const cfg = await safeFetchJson("/api/config?" + new URLSearchParams({ saved_tool: val }));
+      if (cfg.exists && cfg.source === "saved") {
+        toolInput.value = cfg.tool_dir;
+        localStorage.setItem("pp_tool_dir", cfg.tool_dir);
+        setStatus(`工具目录已自动保留并验证有效: ${cfg.tool_dir}`);
+      } else {
+        setStatus(`注意：当前填写的工具目录不存在 (${val})，请检查路径`);
+      }
+    } catch {}
+  });
+
+  // 页面启动时检测已保留目录或默认目录
+  (async function initToolDirConfig() {
+    try {
+      const saved = (localStorage.getItem("pp_tool_dir") || "").trim();
+      const cfg = await safeFetchJson("/api/config?" + new URLSearchParams({ saved_tool: saved }));
+      if (cfg && cfg.tool_dir) {
+        toolInput.value = cfg.tool_dir;
+        localStorage.setItem("pp_tool_dir", cfg.tool_dir);
+      }
+      if (cfg && !cfg.exists) {
+        setStatus(`未检测到默认工具目录 (${cfg.tool_dir})，请在顶部「工具目录」填写实际路径`);
+      }
+    } catch {}
+  })();
 
   function setStatus(msg) { document.getElementById("statusText").textContent = msg; }
 

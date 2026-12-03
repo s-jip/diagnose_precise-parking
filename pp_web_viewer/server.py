@@ -762,6 +762,33 @@ def check_dirs_exist(req: CheckDirsRequest):
     return {"status": status}
 
 
+DEFAULT_TOOL_DIR = "/home/uto/autoanalysis_tools/ers/read_log_tool"
+
+
+@app.get("/api/config")
+def get_default_config(saved_tool: str = Query("")):
+    """优先使用并校验已保存的工具目录；未设置或失效时检测默认位置"""
+    saved_clean = saved_tool.strip()
+    if saved_clean:
+        saved_abs = os.path.abspath(os.path.expanduser(saved_clean))
+        if os.path.isdir(saved_abs):
+            return {
+                "tool_dir": saved_abs,
+                "exists": True,
+                "source": "saved",
+                "workspace_dir": os.path.abspath(WORKSPACE_DIR),
+            }
+
+    default_abs = os.path.abspath(os.path.expanduser(DEFAULT_TOOL_DIR))
+    default_exists = os.path.isdir(default_abs)
+    return {
+        "tool_dir": default_abs if (default_exists or not saved_clean) else saved_clean,
+        "exists": default_exists,
+        "source": "default" if (default_exists or not saved_clean) else "saved_invalid",
+        "workspace_dir": os.path.abspath(WORKSPACE_DIR),
+    }
+
+
 @app.get("/api/browse_dirs")
 def browse_dirs(path: str = Query("")):
     """浏览本地文件夹，并自动列出 workspace 下已解析过的日志目录"""
