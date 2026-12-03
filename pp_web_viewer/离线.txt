@@ -11,3 +11,8 @@ ls -lh static/vendor/
 cd ~/pp_viewer_release
 mkdir -p offline_pkgs
 pip download -r requirements.txt -d ./offline_pkgs
+
+#打包（视情况而定，不是都需要打包）
+chmod +x ~/pp_viewer_release/install_offline.sh ~/pp_viewer_release/start.sh
+cd ~
+tar -czvf pp_viewer_offline.tar.gz pp_viewer_release
