@@ -10,7 +10,7 @@ http://10.163.229.228:8080
 
 http://10.65.196.82:8080
 
-#工具位置修改（两处：1，工具目录  2，pp_tool_dir）
+#工具位置修改
 /home/uto/analysis_tool/src/read_log_tool  #（修改为真实位置）
 
 #日志解析存放路径
