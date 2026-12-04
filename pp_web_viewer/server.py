@@ -33,6 +33,12 @@ os.makedirs(WORKSPACE_DIR, exist_ok=True)
 app = FastAPI(title="精停日志与点云可视化平台")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 
+try:
+    from ai_agent.router import router as ai_agent_router
+    app.include_router(ai_agent_router)
+except Exception as _ai_err:
+    print(f"[AI Agent] 模块未加载: {_ai_err}")
+
 
 class LoadRequest(BaseModel):
     log_dir: str
