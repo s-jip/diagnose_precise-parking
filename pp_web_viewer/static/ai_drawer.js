@@ -409,11 +409,17 @@
     if (typeof resizeActiveViews === "function") resizeActiveViews();
   }
 
-  async function loadModels() {
+  async function loadModels(forceRefresh = false) {
     const sel = document.getElementById("aiModelSelect");
+    const refreshBtn = document.getElementById("aiRefreshModelsBtn");
     if (!sel) return;
+    if (refreshBtn) {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "...";
+    }
     try {
-      const resp = await fetch("/api/agent/models");
+      const url = "/api/agent/models" + (forceRefresh ? "?refresh=1" : "");
+      const resp = await fetch(url);
       const data = await resp.json();
       state.available = !!data.available;
       state.models = data.models || [];
@@ -432,6 +438,11 @@
       }
     } catch (e) {
       sel.innerHTML = `<option value="${escHtml(state.activeModel)}">${escHtml(state.activeModel)}</option>`;
+    } finally {
+      if (refreshBtn) {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "↻";
+      }
     }
   }
 
@@ -467,8 +478,9 @@
         </div>
       </div>
       <div class="ai-drawer-bar">
-        <select id="aiModelSelect" title="选择 OpenCode 免费模型"></select>
-        <label style="display:flex;align-items:center;gap:3px;cursor:pointer;white-space:nowrap" title="当前模型限流或报错时自动切下一个免费模型">
+        <select id="aiModelSelect" title="选择 OpenCode 模型（免费池 + 已绑定 API）"></select>
+        <button type="button" class="btn btn-sm btn-outline" id="aiRefreshModelsBtn" title="重新读取 opencode models">↻</button>
+        <label style="display:flex;align-items:center;gap:3px;cursor:pointer;white-space:nowrap" title="当前模型限流或报错时自动切备选（429 将跳过同免费池）">
           <input type="checkbox" id="aiAutoFallback" checked /> 自动切备选
         </label>
       </div>
@@ -533,5 +545,6 @@
     document.addEventListener("DOMContentLoaded", mountUi);
   } else {
     mountUi();
+    document.getElementById("aiRefreshModelsBtn").onclick = () => loadModels(true);
   }
 })();

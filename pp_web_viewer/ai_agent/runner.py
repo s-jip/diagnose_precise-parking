@@ -12,6 +12,8 @@ from .config import (
     READONLY_CONFIG_PATH,
     SINGLE_RUN_TIMEOUT_SEC,
     USE_READONLY_CONFIG,
+    discover_models,
+    is_opencode_free_pool,
     resolve_opencode_bin,
 )
 from .context_builder import build_prompt
@@ -30,15 +32,44 @@ def _pick_cwd(context: Dict[str, Any]) -> str:
     return str(Path(__file__).resolve().parent)
 
 
-def _build_model_chain(requested_model: str, auto_fallback: bool) -> List[str]:
+def _build_model_chain(requested_model: str, auto_fallback: bool, available_ids: List[str]) -> List[str]:
     primary = (requested_model or DEFAULT_MODEL).strip() or DEFAULT_MODEL
     if not auto_fallback:
         return [primary]
+
+    avail_set = set(available_ids)
     chain = [primary]
     for m in FALLBACK_MODEL_ORDER:
-        if m not in chain:
-            chain.append(m)
+        if m in chain:
+            continue
+        # 若动态探测到了本机可用列表，仅纳入当前确实存在的回退模型
+        if avail_set and m not in avail_set:
+            continue
+        chain.append(m)
     return chain
+
+
+def _is_free_pool_rate_limit(model_id: str, error_type: str, status: Optional[int], error_msg: str) -> bool:
+    if not is_opencode_free_pool(model_id):
+        return False
+    et = (error_type or "").lower()
+    msg = (error_msg or "").lower()
+    if "free-limit" in et or "freeusagelimit" in msg or "free usage limit" in msg:
+        return True
+    if status == 429:
+        return True
+    return False
+
+
+def _format_retry_after(ms: Optional[int]) -> str:
+    if not isinstance(ms, (int, float)) or ms <= 0:
+        return ""
+    secs = int(ms // 1000)
+    if secs >= 3600:
+        return f"约 {secs / 3600:.1f} 小时"
+    if secs >= 60:
+        return f"约 {secs // 60} 分钟"
+    return f"约 {secs} 秒"
 
 
 def _format_tool_summary(part: Dict[str, Any]) -> str:
@@ -101,7 +132,7 @@ async def _run_single_attempt(
         env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        limit=10 * 1024 * 1024,  # 10MB，防止单行大工具输出触发 LimitOverrunError
+        limit=10 * 1024 * 1024,
     )
 
     stderr_chunks: List[str] = []
@@ -119,6 +150,9 @@ async def _run_single_attempt(
     has_text_output = False
     last_session_id = session_id
     last_error_msg = ""
+    last_error_type = ""
+    last_error_status: Optional[int] = None
+    last_retry_after_ms: Optional[int] = None
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SINGLE_RUN_TIMEOUT_SEC
 
@@ -132,6 +166,9 @@ async def _run_single_attempt(
                     "type": "attempt_failed",
                     "has_output": has_text_output,
                     "error": f"模型 {model_id} 响应超时（>{SINGLE_RUN_TIMEOUT_SEC}s）",
+                    "error_type": "timeout",
+                    "status": None,
+                    "retry_after_ms": None,
                 }
                 return
 
@@ -143,6 +180,9 @@ async def _run_single_attempt(
                     "type": "attempt_failed",
                     "has_output": has_text_output,
                     "error": f"模型 {model_id} 响应超时（>{SINGLE_RUN_TIMEOUT_SEC}s）",
+                    "error_type": "timeout",
+                    "status": None,
+                    "retry_after_ms": None,
                 }
                 return
 
@@ -198,6 +238,9 @@ async def _run_single_attempt(
             elif etype == "error":
                 err_obj = evt.get("error") or part.get("error") or evt
                 if isinstance(err_obj, dict):
+                    last_error_type = str(err_obj.get("type") or "")
+                    last_error_status = err_obj.get("status")
+                    last_retry_after_ms = err_obj.get("retryAfterMs")
                     last_error_msg = err_obj.get("message") or json.dumps(err_obj, ensure_ascii=False)
                 else:
                     last_error_msg = str(err_obj)
@@ -212,6 +255,9 @@ async def _run_single_attempt(
                 "type": "attempt_failed",
                 "has_output": has_text_output,
                 "error": f"模型 {model_id} 调用失败: {err_detail}",
+                "error_type": last_error_type,
+                "status": last_error_status,
+                "retry_after_ms": last_retry_after_ms,
             }
             return
 
@@ -220,6 +266,9 @@ async def _run_single_attempt(
                 "type": "attempt_failed",
                 "has_output": False,
                 "error": f"模型 {model_id} 未返回有效文本内容",
+                "error_type": "empty_output",
+                "status": None,
+                "retry_after_ms": None,
             }
             return
 
@@ -248,18 +297,27 @@ async def stream_agent_chat(
 
     async with _CONCURRENCY_SEM:
         cwd = _pick_cwd(context)
-        models_to_try = _build_model_chain(model, auto_fallback)
-        last_err = ""
+        discovered = await asyncio.to_thread(discover_models, False)
+        available_ids = [m["id"] for m in discovered.get("models", [])]
+        models_to_try = _build_model_chain(model, auto_fallback, available_ids)
 
-        for idx, model_id in enumerate(models_to_try):
-            # 只有首次尝试且前端有有效 session_id 时才续聊；触发模型回退时开启新会话并注入完整规则
-            use_sid = session_id if idx == 0 else ""
+        last_err = ""
+        skip_opencode_free_pool = False
+        attempt_num = 0
+
+        for model_id in models_to_try:
+            # 已经确认 OpenCode 免费池 429 耗尽，跳过同池中其余免费模型，直接尝试下一渠道
+            if skip_opencode_free_pool and is_opencode_free_pool(model_id):
+                continue
+
+            attempt_num += 1
+            use_sid = session_id if attempt_num == 1 else ""
             prompt = build_prompt(question=question, context=context, include_rules=(not bool(use_sid)))
 
-            if idx == 0:
+            if attempt_num == 1:
                 yield {"type": "status", "text": f"正在使用 {model_id} 查阅日志并分析..."}
             else:
-                yield {"type": "status", "text": f"主模型不可用，已自动切换至备用模型 {model_id} 重试..."}
+                yield {"type": "status", "text": f"已自动切换至备用模型 {model_id} 重试..."}
 
             succeeded = False
             failed_with_partial = False
@@ -277,11 +335,25 @@ async def stream_agent_chat(
                         yield {"type": "error", "message": last_err}
                         yield {"type": "done", "model": model_id}
                         return
+
+                    if _is_free_pool_rate_limit(
+                        model_id,
+                        evt.get("error_type", ""),
+                        evt.get("status"),
+                        last_err,
+                    ):
+                        skip_opencode_free_pool = True
+                        cd = _format_retry_after(evt.get("retry_after_ms"))
+                        cd_tip = f"（冷却{cd}）" if cd else ""
+                        yield {
+                            "type": "status",
+                            "text": f"OpenCode 免费池触发 429 限流{cd_tip}，跳过同池其余免费模型，切换其他渠道...",
+                        }
                     break
                 yield evt
 
             if succeeded or failed_with_partial:
                 return
 
-        yield {"type": "error", "message": last_err or "所有候选免费模型均调用失败，请稍后重试。"}
+        yield {"type": "error", "message": last_err or "所有候选模型均调用失败，请稍后重试。"}
         yield {"type": "done"}
