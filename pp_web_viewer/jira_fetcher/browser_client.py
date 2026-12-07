@@ -645,6 +645,61 @@ def _download_via_playwright_fallback(
                 browser.close()
 
 
+JIRA_META_FILENAME = ".jira_meta.json"
+
+
+def _clean_issue_title(title: str) -> str:
+    s = (title or "").strip()
+    if "\n" in s:
+        lines = [line.strip() for line in s.splitlines() if line.strip()]
+        if lines:
+            s = lines[-1]
+    return s
+
+
+def save_jira_meta(target_dir: Path, meta: Dict[str, Any]) -> None:
+    """将问题单标题与元信息持久保存在日志目录中，供后续加载直接秒读。"""
+    try:
+        clean_meta = dict(meta)
+        clean_meta["title"] = _clean_issue_title(clean_meta.get("title", ""))
+        meta_path = Path(target_dir) / JIRA_META_FILENAME
+        meta_path.write_text(json.dumps(clean_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_or_fetch_jira_meta_sync(log_dir: str, jira_id: str) -> Dict[str, Any]:
+    """优先读取本地缓存的 .jira_meta.json；若无则自动登录抓取问题单页面并写盘缓存。"""
+    norm_jid = normalize_jira_id(jira_id)
+    if not norm_jid:
+        return {"jira_id": "", "title": "", "occur_time": "", "detail_url": ""}
+
+    dir_path = Path(log_dir) if log_dir else None
+    if dir_path and dir_path.is_dir():
+        meta_path = dir_path / JIRA_META_FILENAME
+        if meta_path.is_file():
+            try:
+                cached = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and (cached.get("title") or "").strip():
+                    cached["title"] = _clean_issue_title(cached.get("title", ""))
+                    return cached
+            except Exception:
+                pass
+
+    issue = fetch_jira_issue_sync(norm_jid, force_relogin=False)
+    meta = {
+        "jira_id": issue.get("jira_id") or norm_jid,
+        "title": _clean_issue_title(issue.get("title", "")),
+        "project_name": issue.get("project_name", ""),
+        "vehicle": issue.get("vehicle", ""),
+        "occur_time": issue.get("occur_time", ""),
+        "detail_url": issue.get("detail_url") or DETAIL_URL_TEMPLATE.format(jira_id=norm_jid),
+    }
+    if dir_path and dir_path.is_dir() and meta["title"]:
+        save_jira_meta(dir_path, meta)
+    return meta
+
+
 def download_jira_file_sync(
     jira_id: str,
     file_url: str,
@@ -755,6 +810,19 @@ def download_jira_file_sync(
             date_str=occur_time,
             jira_id=norm_jid,
             extra_hints=hints,
+        )
+
+        # 持久化问题单描述到目录内，后续重新打开无需再次抓取
+        save_jira_meta(
+            Path(archived["log_dir"]),
+            {
+                "jira_id": norm_jid,
+                "title": _clean_issue_title(title),
+                "project_name": project_name or archived.get("project_name", ""),
+                "vehicle": vehicle or archived.get("vehicle", ""),
+                "occur_time": occur_time,
+                "detail_url": detail_url,
+            },
         )
 
         return {

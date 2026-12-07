@@ -1,0 +1,22 @@
+# 编译缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 运行输出与数据
+workspace/
+logs/
+output/
+
+# 压缩包与日志
+*.tar
+*.tar.gz
+*.zip
+*.log
+
+# 凭据与本地配置（重要）
+jira_auth.local.json
+storage_state.json
+.env
+.vscode/
+.idea/

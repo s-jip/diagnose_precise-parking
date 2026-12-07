@@ -368,6 +368,50 @@ def _relocate_dir_and_fix_csv(old_dir: str, new_dir: str) -> str:
     return new_abs
 
 
+def _resolve_jira_id_for_dir(abs_log_dir: str) -> str:
+    """
+    根据统一归档路径 workspace/<项目>/<车号>/<日期>/<问题单号> 提取问题单号：
+    - manual_* / 旧日期时间戳目录 / 未识别出单号 -> 返回 "未说明"
+    - HH-257699 或 HH-257699_140715 -> 返回 "HH-257699"
+    - 其他自定义填写的单号 -> 原样返回
+    """
+    abs_ws = os.path.abspath(WORKSPACE_DIR)
+    abs_dir = os.path.abspath(abs_log_dir)
+
+    if _is_subpath(abs_dir, abs_ws) and abs_dir != abs_ws:
+        rel_parts = os.path.relpath(abs_dir, abs_ws).split(os.sep)
+        if len(rel_parts) >= 4:
+            leaf = rel_parts[3].strip()
+            if not leaf or leaf.lower().startswith("manual_"):
+                return "未说明"
+            # 去掉同单号重复下载时追加的 _HHMMSS / _HHMMSS_2 后缀
+            m_std = re.match(r"^([A-Za-z]{2,10}-\d{2,10})(?:_\d{6}(?:_\d+)?)?$", leaf)
+            if m_std:
+                return m_std.group(1).upper()
+            if re.match(r"^20\d{2}-\d{2}-\d{2}_\d{8}_\d{6}", leaf):
+                return "未说明"
+            return re.sub(r"_\d{6}(?:_\d+)?$", "", leaf) or leaf
+
+    # 非 4 级标准目录时，尝试从目录名中兜底匹配 HH-xxxx
+    m_jid = _RE_META_JIRA_ID.search(os.path.basename(abs_dir))
+    if m_jid:
+        return m_jid.group(1).upper()
+    return "未说明"
+
+
+def _read_jira_meta_for_dir(abs_log_dir: str) -> Dict[str, Any]:
+    """读取日志目录下的 .jira_meta.json（若不存在则返回空字典）"""
+    meta_path = os.path.join(os.path.abspath(abs_log_dir), ".jira_meta.json")
+    if not os.path.isfile(meta_path):
+        return {}
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def _read_pp_plot_config(tool_dir: str) -> Dict[str, Any]:
     """直接读取 config/pp_parser.json 中的 visualization 配置，绕开 Plotly 版本差异"""
     config_path = os.path.join(os.path.abspath(tool_dir), "config", "pp_parser.json")
@@ -1054,9 +1098,12 @@ def load_and_parse(req: LoadRequest):
                 item["_row_idx"] = int(idx)
                 records.append(item)
 
+            jira_meta = _read_jira_meta_for_dir(abs_log_dir)  # ← 补上这一行（与下面 return 对齐）
             return {
                 "has_csv": True,
                 "log_dir": abs_log_dir,
+                "jira_id": _resolve_jira_id_for_dir(abs_log_dir),
+                "jira_title": (jira_meta.get("title") or "").strip(),
                 "csv_path": csv_path,
                 "columns": columns,
                 "total": len(records),
@@ -1080,9 +1127,12 @@ def load_and_parse(req: LoadRequest):
         except OSError:
             pass
 
+        jira_meta = _read_jira_meta_for_dir(abs_log_dir)  # ← 补上这一行（与下面 return 对齐）
         return {
             "has_csv": False,
             "log_dir": abs_log_dir,
+            "jira_id": _resolve_jira_id_for_dir(abs_log_dir),
+            "jira_title": (jira_meta.get("title") or "").strip(),
             "csv_path": "",
             "columns": [],
             "total": len(raw_tasks),

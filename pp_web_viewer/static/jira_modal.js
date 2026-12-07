@@ -249,7 +249,7 @@
       btn.id = "btnOpenJiraModal";
       btn.type = "button";
       btn.className = "btn btn-success";
-      btn.textContent = "拉取问题单";
+      btn.textContent = "拉取JIRA单";
       btn.onclick = openJiraModal;
 
       const aiBtn = document.getElementById("btnToggleAiDrawer");
@@ -269,19 +269,19 @@
     mask.innerHTML = `
       <div class="jira-modal-box">
         <div class="modal-head">
-          <span>从问题单拉取日志压缩包（自动登录）</span>
+          <span>从JIRA单拉取日志压缩包（自动登录）</span>
           <button class="modal-close" id="jiraModalClose">&times;</button>
         </div>
         <div class="jira-modal-body">
           <div class="jira-input-row">
-            <input type="text" id="jiraIdInput" placeholder="输入问题单号，如 HH-257699（或直接粘贴链接）" />
+            <input type="text" id="jiraIdInput" placeholder="输入JIRA单号，如 HH-257699（或直接粘贴链接）" />
             <button type="button" class="btn" id="btnJiraFetch">拉取日志列表</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#475569">
             <label style="cursor:pointer;display:flex;align-items:center;gap:4px">
               <input type="checkbox" id="jiraForceReloginChk" /> 忽略缓存强制重新登录
             </label>
-            <span style="color:#64748b">归档规则: workspace/项目/车号/日期/问题单号</span>
+            <span style="color:#64748b">归档规则: workspace/项目/车号/日期/JIRA单号</span>
           </div>
 
           <div id="jiraErrorBox" class="jira-err-box" style="display:none"></div>

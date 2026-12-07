@@ -9,6 +9,12 @@ from pydantic import BaseModel, Field
 from .browser_client import download_jira_file_sync, fetch_jira_issue_sync
 from .config import STORAGE_STATE_PATH, load_auth_config
 
+from .browser_client import (
+    download_jira_file_sync,
+    fetch_jira_issue_sync,
+    get_or_fetch_jira_meta_sync,
+)
+
 router = APIRouter(prefix="/api/jira", tags=["jira_fetcher"])
 
 _DOWNLOAD_JOBS: Dict[str, Dict[str, Any]] = {}
@@ -115,3 +121,17 @@ def get_jira_download_status(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail="未找到对应的下载任务")
     return job
+
+
+class JiraSyncMetaRequest(BaseModel):
+    log_dir: str = Field(default="", description="当前日志目录路径")
+    jira_id: str = Field(..., min_length=1, description="问题单号，如 HH-257699")
+
+
+@router.post("/sync_meta")
+async def sync_jira_meta(req: JiraSyncMetaRequest):
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(None, get_or_fetch_jira_meta_sync, req.log_dir, req.jira_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

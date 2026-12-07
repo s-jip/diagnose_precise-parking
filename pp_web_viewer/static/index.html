@@ -30,7 +30,13 @@
     .btn-outline.active-front { background: #2563eb; color: #fff; border-color: #2563eb; }
     .btn-outline.active-rear { background: #dc2626; color: #fff; border-color: #dc2626; }
     .btn-outline.active-mode { background: #0284c7; color: #fff; border-color: #0284c7; }
-    .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; }
+    /* .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; } */
+    .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #cbd5e1; }
+    .issue-banner { flex: 1; min-width: 0; display: none; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 4px; background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; font-size: 12px; overflow: hidden; }
+    .issue-banner.muted { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }
+    .issue-banner-tag { flex-shrink: 0; font-weight: 600; color: #1d4ed8; text-decoration: none; }
+    .issue-banner-tag:hover { text-decoration: underline; }
+    .issue-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
     .main { flex: 1; display: flex; overflow: hidden; }
     .sidebar { width: 370px; min-width: 320px; background: #fff; border-right: 1px solid #cbd5e1; display: flex; flex-direction: column; }
     .sidebar.collapsed { display: none; }
@@ -159,11 +165,12 @@
   </header>
 
   <div class="status-bar">
-    <div style="display:flex;align-items:center;gap:10px;min-width:0">
+    <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
       <button class="btn btn-sm btn-outline" id="btnToggleSidebar" onclick="toggleSidebar()">◀ 收起左侧栏</button>
       <span id="statusText">请点击「选择文件夹」访问已解析目录，或点击「上传压缩包」自动解析</span>
     </div>
-    <span id="summaryStats"></span>
+    <div id="issueBanner" class="issue-banner"></div>
+    <span id="summaryStats" style="flex-shrink:0;color:#475569"></span>
   </div>
 
   <div class="main">
@@ -329,7 +336,7 @@
       <div class="csv-dock" id="csvDock">
         <div class="csv-header">
           <div class="csv-header-left">
-            <strong>完整 CSV 统计表（切换次数不受影响）</strong>
+            <strong>完整 CSV 统计表</strong>
             <span id="csvBadge" class="badge badge-muted">未加载</span>
             <input type="text" id="csvSearch" placeholder="表内独立筛选（任意列）..." style="padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;width:210px" oninput="filterCsvTable()" />
           </div>
@@ -412,6 +419,7 @@
   let allCsvColumns = [];
   let currentTask = null;
   let currentLogDir = "";
+  let currentJiraId = "未说明";
   let currentTab = "curve";
   let lastCurveLayout = null;
   let rawLogState = {
@@ -818,6 +826,52 @@
     }
   }
 
+  function renderIssueBanner(jiraId, title, loading = false) {
+    const el = document.getElementById("issueBanner");
+    if (!el) return;
+
+    const jid = (jiraId || "").trim();
+    const cleanTitle = (title || "").trim();
+    const isStdJira = /^HH-\d+$/i.test(jid);
+
+    if (!jid || jid === "未说明") {
+      el.style.display = "flex";
+      el.className = "issue-banner muted";
+      el.title = "当前目录未关联问题单号";
+      el.innerHTML = `<span style="flex-shrink:0">当前问题:</span><span class="issue-banner-text" style="font-weight:400">未说明</span>`;
+      return;
+    }
+
+    const tagHtml = isStdJira
+      ? `<a class="issue-banner-tag" href="https://ad.saicmaxus.com/dhomeJira/detail/?jiraId=${encodeURIComponent(jid)}" target="_blank" title="打开原问题单">${escapeHtml(jid)}</a>`
+      : `<span class="issue-banner-tag" style="color:#334155">${escapeHtml(jid)}</span>`;
+
+    const displayText = loading
+      ? "正在读取问题单描述..."
+      : (cleanTitle || "未获取到问题单描述");
+
+    el.style.display = "flex";
+    el.className = "issue-banner" + (loading || !cleanTitle ? " muted" : "");
+    el.title = `${jid} ${cleanTitle || ""}`.trim();
+    el.innerHTML = `<span style="flex-shrink:0">当前问题</span>${tagHtml}<span style="flex-shrink:0">:</span><span class="issue-banner-text">${escapeHtml(displayText)}</span>`;
+  }
+
+  async function fetchAndCacheIssueMeta(logDir, jiraId) {
+    try {
+      const meta = await safeFetchJson("/api/jira/sync_meta", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ log_dir: logDir, jira_id: jiraId }),
+      });
+      // 防止切换目录后旧请求回写覆盖当前目录
+      if (currentLogDir !== logDir) return;
+      renderIssueBanner(jiraId, meta.title || "", false);
+    } catch {
+      if (currentLogDir !== logDir) return;
+      renderIssueBanner(jiraId, "", false);
+    }
+  }
+
   async function loadLogs() {
     const toolDir = toolInput.value.trim();
     const logDir = logInput.value.trim();
@@ -838,28 +892,38 @@
       allTasks = data.tasks || [];
       allCsvColumns = data.columns || [];
       currentLogDir = data.log_dir;
+      currentJiraId = data.jira_id || "未说明";
       logInput.value = data.log_dir;
       localStorage.setItem("pp_log_dir", data.log_dir);
       currentTask = null;
       saveRecentDir(data.log_dir);
       applyModeVisibility(data.has_csv !== false);
-      document.getElementById("summaryStats").textContent = `共 ${allTasks.length} 条任务 | CSV: ${data.csv_path}`;
-      setStatus("加载成功：下方已常驻载入完整 CSV，点击任意任务查看曲线与点云");
-      renderTable();
-
+      const summaryEl = document.getElementById("summaryStats");
       if (data.has_csv !== false) {
-        document.getElementById("summaryStats").textContent = `共 ${allTasks.length} 条任务 | CSV: ${data.csv_path}`;
-        setStatus("加载成功：下方已常驻载入完整 CSV，点击任意任务查看曲线与点云");
-        renderTable();
-        renderFullCsvOnce();
+        summaryEl.textContent = `共 ${allTasks.length} 条任务`;
+        summaryEl.title = `CSV: ${data.csv_path}`;
+        setStatus("加载成功：点击任务查看曲线与点云");
       } else {
-        document.getElementById("summaryStats").textContent =
-          `无CSV降级模式 | 原文提取 ${allTasks.length} 条记录 | 发现 ${data.pcd_count ?? 0} 个 PCD`;
-        setStatus("当前日志未生成统计 CSV，已自动切换为「原文日志 + PCD 点云」模式（曲线与 CSV 窗口已保留）");
-        renderTable();
+        summaryEl.textContent = `无CSV模式 | ${allTasks.length} 条 | ${data.pcd_count ?? 0} 个PCD`;
+        summaryEl.title = data.log_dir;
+        setStatus("当前日志未生成统计 CSV，已切换为原文日志 + PCD 模式");
       }
-      
+
+      // 常驻显示当前目录对应的问题单描述（切换任务次数不受影响）
+      const initTitle = (data.jira_title || "").trim();
+      if (initTitle) {
+        renderIssueBanner(currentJiraId, initTitle, false);
+      } else if (/^HH-\d+$/i.test(currentJiraId)) {
+        renderIssueBanner(currentJiraId, "", true);
+        fetchAndCacheIssueMeta(data.log_dir, currentJiraId);
+      } else {
+        renderIssueBanner(currentJiraId, "", false);
+      }
+
+      renderTable();
       renderFullCsvOnce();
+      // ============================
+
     } catch (e) {
       setStatus("加载失败: " + e.message);
       alert(e.message);
@@ -1081,9 +1145,16 @@ function selectTask(task) {
       ["afterDisable match_x", task.match_x_afterDisable],
       ["结果判定", task.Precise_Parking_Results || "NULL"],
     ];
-    document.getElementById("metaCard").innerHTML = fields
-      .map(([k, v]) => `<div class="meta-item"><span>${k}: </span><strong>${v ?? "-"}</strong></div>`)
-      .join("");
+    const jiraText = currentJiraId || "未说明";
+    const jiraHtml = /^HH-\d+$/i.test(jiraText)
+      ? `<a href="https://ad.saicmaxus.com/dhomeJira/detail/?jiraId=${encodeURIComponent(jiraText)}" target="_blank" style="color:#2563eb;text-decoration:none" title="点击打开原问题单">${escapeHtml(jiraText)}</a>`
+      : escapeHtml(jiraText);
+
+    document.getElementById("metaCard").innerHTML =
+      fields
+        .map(([k, v]) => `<div class="meta-item"><span>${k}: </span><strong>${escapeHtml(v ?? "-")}</strong></div>`)
+        .join("") +
+      `<div class="meta-item"><span>JIRA单号: </span><strong>${jiraHtml}</strong></div>`;
 
     if (currentHasCsv) {
       loadCurve(task);
