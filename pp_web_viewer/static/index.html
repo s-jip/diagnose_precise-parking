@@ -135,6 +135,7 @@
     .modal-foot { padding: 10px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
   </style>
 <link rel="stylesheet" href="/static/ai_drawer.css" />  
+<link rel="stylesheet" href="/static/jira_modal.css" />
 </head>
 <body>
   <header>
@@ -776,17 +777,38 @@
   async function uploadFiles() {
     const input = document.getElementById("fileUpload");
     if (!input.files.length) return;
+
+    // 若文件名中自带 HH-xxxxxx 则自动预填到输入框
+    let autoJira = "";
+    for (const f of input.files) {
+      const m = String(f.name || "").match(/(?:^|[^A-Za-z0-9])(HH-\d{4,10})(?!\d)/i);
+      if (m) {
+        autoJira = m[1].toUpperCase();
+        break;
+      }
+    }
+
+    const inputJira = window.prompt(
+      "请输入问题单号（如 HH-257699；留空直接点确定则归为 manual_时间，点取消中止上传）：",
+      autoJira
+    );
+    if (inputJira === null) {
+      input.value = "";
+      return;
+    }
+
     const fd = new FormData();
     for (const f of input.files) fd.append("files", f);
-    setStatus("正在上传日志文件...");
+    fd.append("jira_id", inputJira.trim());
+
+    setStatus("正在上传并按统一规则归档日志文件...");
     try {
       const data = await safeFetchJson("/api/upload", { method: "POST", body: fd });
       logInput.value = data.log_dir;
       const metaTip = data.meta
-        ? ` → 自动归档至 ${data.meta.project_name}/${data.meta.license_plate}/${data.meta.log_date}_${data.meta.upload_time}`
+        ? ` → 已归档至 ${data.meta.project_name}/${data.meta.license_plate}/${data.meta.log_date}/${data.meta.jira_id}`
         : "";
       setStatus(`上传完成 (${data.saved_files.join(", ")})${metaTip}，开始自动解析...`);
-      setStatus(`上传完成 (${data.saved_files.join(", ")})，开始自动解析...`);
       await loadLogs();
     } catch (e) {
       setStatus("上传失败: " + e.message);
@@ -2322,5 +2344,6 @@ function selectTask(task) {
   }
 </script>
 <script src="/static/ai_drawer.js"></script>
+<script src="/static/jira_modal.js"></script>
 </body>
 </html>

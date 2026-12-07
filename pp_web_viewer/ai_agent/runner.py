@@ -18,7 +18,17 @@ from .config import (
 )
 from .context_builder import build_prompt
 
-_CONCURRENCY_SEM = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+
+MAX_TOOL_CALLS_PER_RUN = 20
+
+_CONCURRENCY_SEM: Optional[asyncio.Semaphore] = None
+
+
+def _get_concurrency_sem() -> asyncio.Semaphore:
+    global _CONCURRENCY_SEM
+    if _CONCURRENCY_SEM is None:
+        _CONCURRENCY_SEM = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+    return _CONCURRENCY_SEM
 
 
 def _pick_cwd(context: Dict[str, Any]) -> str:
@@ -73,17 +83,38 @@ def _format_retry_after(ms: Optional[int]) -> str:
 
 
 def _format_tool_summary(part: Dict[str, Any]) -> str:
-    tool_name = part.get("tool") or part.get("name") or "tool"
+    tool_name = str(part.get("tool") or part.get("name") or "tool")
     state = part.get("state") if isinstance(part.get("state"), dict) else {}
-    title = state.get("title") or ""
+    status = str(state.get("status") or "")
+    title = str(state.get("title") or "").strip()
     inp = state.get("input") if isinstance(state.get("input"), dict) else {}
-    if title:
-        return f"{tool_name}: {title}"
-    brief_keys = ["filePath", "path", "pattern", "query", "include", "command"]
-    kv = [f"{k}={inp[k]}" for k in brief_keys if k in inp and inp[k] not in (None, "")]
-    if kv:
-        return f"{tool_name}({', '.join(kv[:2])})"
-    return str(tool_name)
+    err = state.get("error")
+
+    detail = ""
+    if title and title.lower() != tool_name.lower():
+        detail = title
+    else:
+        brief_keys = ["name", "filePath", "path", "pattern", "query", "command", "cmd", "include"]
+        kv = []
+        for k in brief_keys:
+            if k in inp and inp[k] not in (None, ""):
+                val = str(inp[k]).replace("\n", " ")
+                if len(val) > 60:
+                    val = val[:60] + "..."
+                kv.append(f"{k}={val}")
+        if kv:
+            detail = ", ".join(kv[:2])
+        elif inp:
+            raw_inp = json.dumps(inp, ensure_ascii=False)
+            detail = raw_inp[:80] + ("..." if len(raw_inp) > 80 else "")
+
+    base = f"{tool_name}({detail})" if detail else tool_name
+    if err:
+        err_s = str(err).replace("\n", " ")[:80]
+        return f"{base} [失败: {err_s}]"
+    if status and status not in ("completed", "running"):
+        return f"{base} [{status}]"
+    return base
 
 
 async def _terminate_proc(proc: Optional[asyncio.subprocess.Process]) -> None:
@@ -147,6 +178,8 @@ async def _run_single_attempt(
 
     stderr_task = asyncio.create_task(_drain_stderr())
     seen_text_parts: Dict[str, str] = {}
+    seen_tool_ids = set()      # ← 新增
+    tool_call_count = 0        # ← 新增
     has_text_output = False
     last_session_id = session_id
     last_error_msg = ""
@@ -224,11 +257,31 @@ async def _run_single_attempt(
 
             elif etype in ("tool_use", "tool-use", "tool"):
                 state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                part_id = part.get("id")
+                if part_id:
+                    if part_id not in seen_tool_ids:
+                        seen_tool_ids.add(part_id)
+                        tool_call_count += 1
+                else:
+                    tool_call_count += 1
+
                 yield {
                     "type": "tool",
                     "summary": _format_tool_summary(part),
                     "status": state.get("status") or "running",
                 }
+
+                if tool_call_count >= MAX_TOOL_CALLS_PER_RUN:
+                    await _terminate_proc(proc)
+                    yield {
+                        "type": "attempt_failed",
+                        "has_output": True,
+                        "error": f"工具调用达到上限（{MAX_TOOL_CALLS_PER_RUN} 步）已自动熔断。请先在左侧选中具体任务再提问，或展开上方步骤查看卡在哪一步。",
+                        "error_type": "tool_loop_limit",
+                        "status": None,
+                        "retry_after_ms": None,
+                    }
+                    return
 
             elif etype == "step_finish":
                 tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
@@ -292,12 +345,14 @@ async def stream_agent_chat(
         yield {"type": "done"}
         return
 
-    if _CONCURRENCY_SEM.locked():
+    sem = _get_concurrency_sem()
+    if sem.locked():
         yield {"type": "status", "text": f"当前多人并发分析中（上限 {MAX_CONCURRENT_REQUESTS} 路），正在排队等待..."}
 
-    async with _CONCURRENCY_SEM:
+    async with sem:
         cwd = _pick_cwd(context)
-        discovered = await asyncio.to_thread(discover_models, False)
+        loop = asyncio.get_running_loop()
+        discovered = await loop.run_in_executor(None, discover_models, False)
         available_ids = [m["id"] for m in discovered.get("models", [])]
         models_to_try = _build_model_chain(model, auto_fallback, available_ids)
 

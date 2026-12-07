@@ -1,0 +1,85 @@
+.jira-modal-box {
+  width: 640px;
+  max-width: 92vw;
+  background: #ffffff;
+  border-radius: 8px;
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.jira-modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13px;
+}
+.jira-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.jira-input-row input[type="text"] {
+  flex: 1;
+  padding: 7px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 13px;
+}
+.jira-info-card {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.jira-info-title {
+  font-weight: 600;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+.jira-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.jira-select-group select {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 12.5px;
+  background: #ffffff;
+}
+.jira-progress-wrap {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 9px 11px;
+  font-size: 12px;
+}
+.jira-progress-bar-bg {
+  width: 100%;
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 4px;
+  overflow: hidden;
+  margin: 6px 0;
+}
+.jira-progress-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: #2563eb;
+  transition: width 0.25s ease;
+}
+.jira-err-box {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 5px;
+  padding: 8px 10px;
+  font-size: 12px;
+  word-break: break-word;
+}

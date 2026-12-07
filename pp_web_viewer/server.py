@@ -19,12 +19,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pcd_utils import find_pcd_files_for_task, load_pcd_xyz
+import tarfile
 
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 import bisect
 from array import array
+
+from fastapi import Form
+from workspace_layout import create_staging_dir, finalize_workspace_dir
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
@@ -38,6 +42,13 @@ try:
     app.include_router(ai_agent_router)
 except Exception as _ai_err:
     print(f"[AI Agent] 模块未加载: {_ai_err}")
+
+
+try:
+    from jira_fetcher.router import router as jira_fetcher_router
+    app.include_router(jira_fetcher_router)
+except Exception as _jira_err:
+    print(f"[Jira Fetcher] 模块未加载: {_jira_err}")
 
 
 class LoadRequest(BaseModel):
@@ -65,19 +76,30 @@ def _clean_val(v: Any) -> Any:
 
 
 def _unzip_all(target_dir: str) -> List[str]:
-    """解压目录下所有 .zip 文件到同名目录（已存在非空目录则跳过）"""
+    """解压目录下所有 .zip / .tar.gz / .tgz / .tar 文件（已存在非空目录则跳过）"""
     extracted = []
     for root, _, files in os.walk(target_dir):
         for fname in files:
-            if fname.lower().endswith(".zip"):
-                zpath = os.path.join(root, fname)
+            low = fname.lower()
+            fpath = os.path.join(root, fname)
+            if low.endswith(".zip"):
                 out_dir = os.path.join(root, os.path.splitext(fname)[0])
                 if os.path.exists(out_dir) and os.listdir(out_dir):
                     continue
                 os.makedirs(out_dir, exist_ok=True)
-                with zipfile.ZipFile(zpath, "r") as zf:
+                with zipfile.ZipFile(fpath, "r") as zf:
                     zf.extractall(out_dir)
-                extracted.append(zpath)
+                extracted.append(fpath)
+            elif low.endswith((".tar.gz", ".tgz", ".tar")):
+                stem = fname[:-7] if low.endswith(".tar.gz") else os.path.splitext(fname)[0]
+                out_dir = os.path.join(root, stem)
+                if os.path.exists(out_dir) and os.listdir(out_dir):
+                    continue
+                os.makedirs(out_dir, exist_ok=True)
+                mode = "r:gz" if low.endswith((".tar.gz", ".tgz")) else "r:"
+                with tarfile.open(fpath, mode) as tf:
+                    tf.extractall(out_dir)
+                extracted.append(fpath)
     return extracted
 
 
@@ -91,9 +113,15 @@ _RE_META_PLATE = [
     re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*([A-Za-z0-9_\-]+)"),
     re.compile(r"(?i)(?:^|[\s,\[])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{1,24})"),
 ]
-_RE_META_DATE_DASH = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
-_RE_META_DATE_COMPACT = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")
-_RE_META_CAR_DIR = re.compile(r"(?i)(?:^|[/_-])(\d{2,6})log(?:$|[/_-])")
+_RE_META_PLATE = [
+    re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)(?:^|[\s,\[])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{1,24})"),
+]
+_RE_META_DATE_SEP = re.compile(r"(?<!\d)(20\d{2})[-_/.](\d{2})[-_/.](\d{2})(?!\d)")       # ← 替换原 _RE_META_DATE_DASH
+_RE_META_DATE_COMPACT = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")              # 保持不变
+_RE_META_CAR_DIR = re.compile(r"(?i)(?:^|[/_-])(\d{2,6})log(?:$|[/_-])")                 # 保持不变
+_RE_META_JIRA_ID = re.compile(r"(?<![A-Za-z0-9])(HH-\d{4,10})(?!\d)", re.IGNORECASE)     # ← 新增
 
 
 def _is_subpath(child_path: str, parent_path: str) -> bool:
@@ -118,9 +146,9 @@ def _sanitize_dir_part(val: Optional[str], default: str) -> str:
 def _norm_date_ymd(raw: str) -> Optional[str]:
     if not raw:
         return None
-    m1 = _RE_META_DATE_DASH.search(raw)
+    m1 = _RE_META_DATE_SEP.search(raw)
     if m1:
-        y, mo, d = m1.group(1).split("-")
+        y, mo, d = m1.group(1), m1.group(2), m1.group(3)
         if 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
             return f"{y}-{mo}-{d}"
     m2 = _RE_META_DATE_COMPACT.search(raw)
@@ -240,40 +268,63 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
             if dt:
                 log_date = dt
 
+    jira_id: Optional[str] = None
+    for name in all_names:
+        m_jid = _RE_META_JIRA_ID.search(name)
+        if m_jid:
+            jira_id = m_jid.group(1).upper()
+            break
+
     return {
         "project_name": project_name,
         "license_plate": license_plate,
         "log_date": log_date,
+        "jira_id": jira_id,
     }
+
+
+def _normalize_jira_part(raw: Optional[str]) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"([A-Za-z]{2,10}-\d{2,10})", s)
+    if m:
+        return m.group(1).upper()
+    if s.isdigit():
+        return f"HH-{s}"
+    return _sanitize_dir_part(s, "")
 
 
 def _build_organized_workspace_dir(
     project_name: Optional[str],
     license_plate: Optional[str],
     log_date: Optional[str],
-    upload_ts: str,
+    jira_id: Optional[str] = None,
 ) -> Tuple[str, Dict[str, str]]:
     """
-    按 ./workspace/<项目名称>/<车号>/<日期>_<上传时间>/ 规则生成唯一目标路径
-    若希望上传时间只保留时分秒，可将调用处的 upload_ts 格式改为 %H%M%S
+    统一归档规则：./workspace/<项目名称>/<车号>/<日志日期>/<问题单号>/
+    日期严格取问题单/日志日期；解析前拿不到日期时暂放 unknown_date，绝不使用上传当天日期。
     """
     proj = _sanitize_dir_part(project_name, "unknown_project")
-    plate = _sanitize_dir_part(license_plate, "unknown_car")
-    date_part = _sanitize_dir_part(log_date, datetime.now().strftime("%Y-%m-%d"))
-    leaf_base = f"{date_part}_{upload_ts}"
+    plate = _sanitize_dir_part(license_plate, "unknown_vehicle")
+    date_part = _sanitize_dir_part(log_date, "unknown_date")
+    jira_part = _normalize_jira_part(jira_id) or f"manual_{datetime.now().strftime('%H%M%S')}"
 
-    parent_dir = os.path.join(os.path.abspath(WORKSPACE_DIR), proj, plate)
-    candidate = os.path.join(parent_dir, leaf_base)
-    suffix = 1
-    while os.path.exists(candidate):
-        candidate = os.path.join(parent_dir, f"{leaf_base}_{suffix}")
-        suffix += 1
+    parent_dir = os.path.join(os.path.abspath(WORKSPACE_DIR), proj, plate, date_part)
+    candidate = os.path.join(parent_dir, jira_part)
+    if os.path.exists(candidate):
+        ts_suffix = datetime.now().strftime("%H%M%S")
+        candidate = os.path.join(parent_dir, f"{jira_part}_{ts_suffix}")
+        suffix = 2
+        while os.path.exists(candidate):
+            candidate = os.path.join(parent_dir, f"{jira_part}_{ts_suffix}_{suffix}")
+            suffix += 1
 
     return candidate, {
         "project_name": proj,
         "license_plate": plate,
         "log_date": date_part,
-        "upload_time": upload_ts,
+        "jira_id": os.path.basename(candidate),
     }
 
 
@@ -851,6 +902,7 @@ def browse_dirs(path: str = Query("")):
             dirs[:] = [
                 d for d in dirs
                 if not d.startswith(".")
+                and d != "_tmp"
                 and not d.startswith("_incoming_")
                 and not d.startswith("uto_precise_parking_pcd_")
                 and not d.startswith("result")
@@ -895,10 +947,11 @@ def browse_dirs(path: str = Query("")):
 
 
 @app.post("/api/upload")
-async def upload_logs(files: List[UploadFile] = File(...)):
-    upload_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    staging_dir = os.path.abspath(os.path.join(WORKSPACE_DIR, f"_incoming_{upload_ts}"))
-    os.makedirs(staging_dir, exist_ok=True)
+async def upload_logs(
+    files: List[UploadFile] = File(...),
+    jira_id: str = Form(default=""),
+):
+    staging_dir = str(create_staging_dir(prefix="upload"))
     saved = []
 
     try:
@@ -913,22 +966,17 @@ async def upload_logs(files: List[UploadFile] = File(...)):
                     out.write(chunk)
             saved.append(fname)
 
-        # 上传完成后先解压，再自动从日志/PCD/文件名提取项目名称、车号与日期
+        # 上传完成后先解压，再自动从日志/PCD/文件名提取项目名称、车号、日志日期与单号
         unzipped = _unzip_all(staging_dir)
         meta = _extract_upload_metadata(staging_dir)
+        effective_jira = jira_id.strip() or (meta.get("jira_id") or "")
+
         final_dir, clean_meta = _build_organized_workspace_dir(
             meta["project_name"],
             meta["license_plate"],
             meta["log_date"],
-            upload_ts,
+            effective_jira,
         )
-
-        # 记录上传时间戳，便于后续若由 CSV 二次补全项目/车号时保持同一上传时间
-        try:
-            with open(os.path.join(staging_dir, ".pp_upload_ts"), "w", encoding="utf-8") as tf:
-                tf.write(upload_ts)
-        except OSError:
-            pass
 
         os.makedirs(os.path.dirname(final_dir), exist_ok=True)
         shutil.move(staging_dir, final_dir)
@@ -942,7 +990,6 @@ async def upload_logs(files: List[UploadFile] = File(...)):
     except Exception as e:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=f"上传归档失败 ({type(e).__name__}): {e}")
-
 
 @app.post("/api/load")
 def load_and_parse(req: LoadRequest):
@@ -974,25 +1021,26 @@ def load_and_parse(req: LoadRequest):
                 parse_warning = f"未找到 run.sh ({run_sh})，已跳过解析直接读取原文日志与点云"
 
         # 正常分支：存在统计 CSV
+        # 正常分支：存在统计 CSV
         if os.path.exists(csv_path):
-            # 若上传前未能识别出项目名或车号（落入 unknown_*），利用刚生成的 CSV 自动修正三级目录
-            if _is_subpath(abs_log_dir, WORKSPACE_DIR) and (
-                f"{os.sep}unknown_project{os.sep}" in abs_log_dir
-                or f"{os.sep}unknown_car{os.sep}" in abs_log_dir
+            # 若上传/下载前未能识别出项目名、车号或日志日期（落入 unknown_*），利用刚生成的 CSV 自动修正 4 级目录
+            if _is_subpath(abs_log_dir, WORKSPACE_DIR) and any(
+                f"{os.sep}{tok}{os.sep}" in abs_log_dir
+                for tok in ("unknown_project", "unknown_vehicle", "unknown_car", "unknown_date")
             ):
                 csv_meta = _extract_upload_metadata(abs_log_dir)
-                if csv_meta["project_name"] or csv_meta["license_plate"]:
-                    ts_file = os.path.join(abs_log_dir, ".pp_upload_ts")
-                    if os.path.isfile(ts_file):
-                        with open(ts_file, "r", encoding="utf-8") as tf:
-                            saved_ts = tf.read().strip() or datetime.now().strftime("%Y%m%d_%H%M%S")
-                    else:
-                        saved_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+                if csv_meta["project_name"] or csv_meta["license_plate"] or csv_meta["log_date"]:
+                    existing_jira = os.path.basename(abs_log_dir)
+                    rel_parts = os.path.relpath(abs_log_dir, WORKSPACE_DIR).split(os.sep)
+                    cur_proj = rel_parts[0] if len(rel_parts) >= 4 and rel_parts[0] != "unknown_project" else None
+                    cur_plate = rel_parts[1] if len(rel_parts) >= 4 and rel_parts[1] not in ("unknown_vehicle", "unknown_car") else None
+                    cur_date = rel_parts[2] if len(rel_parts) >= 4 and rel_parts[2] != "unknown_date" else None
+
                     new_dir, _ = _build_organized_workspace_dir(
-                        csv_meta["project_name"],
-                        csv_meta["license_plate"],
-                        csv_meta["log_date"],
-                        saved_ts,
+                        csv_meta["project_name"] or cur_proj,
+                        csv_meta["license_plate"] or cur_plate,
+                        csv_meta["log_date"] or cur_date,
+                        existing_jira,
                     )
                     if os.path.abspath(new_dir) != abs_log_dir:
                         abs_log_dir = _relocate_dir_and_fix_csv(abs_log_dir, new_dir)

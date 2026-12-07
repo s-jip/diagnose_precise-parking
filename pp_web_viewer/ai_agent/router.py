@@ -1,4 +1,6 @@
+import asyncio
 import json
+import traceback
 from typing import Any, Dict
 
 from fastapi import APIRouter, Query
@@ -36,15 +38,52 @@ def get_agent_models(refresh: bool = Query(default=False, description="是否忽
 @router.post("/chat")
 async def agent_chat(req: AgentChatRequest):
     async def event_stream():
-        async for evt in stream_agent_chat(
-            question=req.question,
-            context=req.context,
-            model=req.model,
-            session_id=req.session_id,
-            auto_fallback=req.auto_fallback,
-        ):
-            payload = json.dumps(evt, ensure_ascii=False)
-            yield f"data: {payload}\n\n"
+        queue: asyncio.Queue = asyncio.Queue()
+        sentinel = object()
+
+        async def _producer():
+            try:
+                async for evt in stream_agent_chat(
+                    question=req.question,
+                    context=req.context,
+                    model=req.model,
+                    session_id=req.session_id,
+                    auto_fallback=req.auto_fallback,
+                ):
+                    await queue.put(evt)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                traceback.print_exc()
+                await queue.put({
+                    "type": "error",
+                    "message": f"后端执行异常: {type(exc).__name__}: {exc}",
+                })
+                await queue.put({"type": "done"})
+            finally:
+                await queue.put(sentinel)
+
+        task = asyncio.create_task(_producer())
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    # 每 10 秒发送 SSE 注释心跳，防止代理或浏览器超时断开
+                    yield ": keepalive\n\n"
+                    continue
+
+                if item is sentinel:
+                    break
+                payload = json.dumps(item, ensure_ascii=False)
+                yield f"data: {payload}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
 
     return StreamingResponse(
         event_stream(),

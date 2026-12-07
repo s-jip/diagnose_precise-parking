@@ -1,7 +1,9 @@
 {
   "permission": {
     "edit": "deny",
+    "write": "deny",
     "bash": "deny",
+    "shell": "deny",
     "webfetch": "deny"
   }
 }

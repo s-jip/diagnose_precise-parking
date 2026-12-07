@@ -1,0 +1,811 @@
+import argparse
+import json
+import os
+import re
+import tarfile
+import threading
+import time
+import urllib.parse
+import zipfile
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+import requests
+import urllib3
+from playwright.sync_api import BrowserContext, Page, sync_playwright
+
+from workspace_layout import create_staging_dir, finalize_workspace_dir
+
+from .config import (
+    ALL_FILE_EXTENSIONS,
+    ARCHIVE_EXTENSIONS,
+    DEBUG_SCREENSHOT_PATH,
+    DETAIL_URL_TEMPLATE,
+    JIRA_DOWNLOAD_ROOT,
+    STORAGE_STATE_PATH,
+    load_auth_config,
+    normalize_jira_id,
+)
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+_BROWSER_LOCK = threading.Lock()
+_OCR_INSTANCE = None
+MAX_AUTO_LOGIN_ATTEMPTS = 5
+
+
+def _get_ocr():
+    """惰性加载 ddddocr，并兼容 Pillow >= 10 移除 Image.ANTIALIAS 的问题。"""
+    global _OCR_INSTANCE
+    if _OCR_INSTANCE is not None:
+        return _OCR_INSTANCE
+    try:
+        from PIL import Image
+        if not hasattr(Image, "ANTIALIAS") and hasattr(Image, "Resampling"):
+            Image.ANTIALIAS = Image.Resampling.LANCZOS
+    except Exception:
+        pass
+    try:
+        import ddddocr
+    except ImportError as exc:
+        raise RuntimeError("未安装 ddddocr，请先执行: pip install ddddocr") from exc
+    try:
+        _OCR_INSTANCE = ddddocr.DdddOcr(show_ad=False)
+    except TypeError:
+        _OCR_INSTANCE = ddddocr.DdddOcr()
+    return _OCR_INSTANCE
+
+
+def _is_detail_page_loaded(page: Page, jira_id: str = "") -> bool:
+    """确认已经真正进入问题单详情页且渲染出正文。"""
+    url_low = (page.url or "").lower()
+    if "dhomejira/detail" not in url_low:
+        return False
+    try:
+        txt = page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
+        if jira_id and jira_id in txt:
+            return True
+        if ("活动日志" in txt or "发生时间" in txt) and ("请输入验证码" not in txt and "请输入LDAP密码" not in txt):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_login_page(page: Page, jira_id: str = "") -> bool:
+    if _is_detail_page_loaded(page, jira_id):
+        return False
+    url_low = (page.url or "").lower()
+    if any(k in url_low for k in ("login", "signin", "sso", "oauth", "/auth")):
+        return True
+    try:
+        return bool(
+            page.evaluate(
+                """() => {
+                    const txt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                    if (txt.includes('员工登录') && (txt.includes('登录') || txt.includes('LDAP'))) return true;
+                    const selectors = [
+                        'input[placeholder*="LDAP" i]',
+                        'input[placeholder*="密码"]',
+                        'input[placeholder*="验证码"]',
+                        'input[type="password"]'
+                    ];
+                    for (const sel of selectors) {
+                        for (const el of document.querySelectorAll(sel)) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width > 30 && r.height > 15) return true;
+                        }
+                    }
+                    return false;
+                }"""
+            )
+        )
+    except Exception:
+        return False
+
+
+def _fill_first_visible(page: Page, selectors: List[str], value: str) -> bool:
+    for sel in selectors:
+        if not sel:
+            continue
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            for i in range(min(cnt, 5)):
+                el = loc.nth(i)
+                if el.is_visible() and el.is_enabled():
+                    el.click()
+                    el.fill("")
+                    el.fill(value)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _fill_visible_input_by_index(page: Page, index: int, value: str) -> bool:
+    """兜底：按登录页可见文本框的从上到下顺序（0=账号, 1=密码, 2=验证码）填写。"""
+    try:
+        loc = page.locator(
+            'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"])'
+        )
+        visible_els = []
+        for i in range(min(loc.count(), 12)):
+            el = loc.nth(i)
+            if el.is_visible() and el.is_enabled():
+                visible_els.append(el)
+        if 0 <= index < len(visible_els):
+            el = visible_els[index]
+            el.click()
+            el.fill("")
+            el.fill(value)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _click_first_visible(page: Page, selectors: List[str]) -> bool:
+    for sel in selectors:
+        if not sel:
+            continue
+        try:
+            loc = page.locator(sel)
+            cnt = loc.count()
+            for i in range(min(cnt, 5)):
+                el = loc.nth(i)
+                if el.is_visible() and el.is_enabled():
+                    el.click()
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def _find_captcha_box(page: Page) -> Optional[Dict[str, float]]:
+    """根据验证码输入框的坐标，定位紧邻其右侧的验证码图片/画布区域。"""
+    try:
+        return page.evaluate(
+            """() => {
+                const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+                    const t = (el.type || 'text').toLowerCase();
+                    if (['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(t)) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 30 && r.height > 15;
+                });
+                let capInput = inputs.find(el => (el.placeholder || '').includes('验证码'));
+                if (!capInput && inputs.length >= 3) capInput = inputs[2];
+                if (!capInput) return null;
+
+                const ir = capInput.getBoundingClientRect();
+                const iyMid = ir.top + ir.height / 2;
+
+                const candidates = Array.from(document.querySelectorAll('img, canvas, svg')).map(el => {
+                    const r = el.getBoundingClientRect();
+                    return {
+                        x: r.left,
+                        y: r.top,
+                        width: r.width,
+                        height: r.height,
+                        yMid: r.top + r.height / 2,
+                    };
+                }).filter(r =>
+                    r.width >= 40 && r.width <= 260 &&
+                    r.height >= 18 && r.height <= 90 &&
+                    r.x >= ir.right - 20 &&
+                    Math.abs(r.yMid - iyMid) <= 45
+                );
+
+                if (!candidates.length) return null;
+                candidates.sort((a, b) => Math.abs(a.x - ir.right) - Math.abs(b.x - ir.right));
+                const best = candidates[0];
+                return { x: best.x, y: best.y, width: best.width, height: best.height };
+            }"""
+        )
+    except Exception:
+        return None
+
+
+def _recognize_captcha(page: Page, box: Dict[str, float]) -> str:
+    ocr = _get_ocr()
+    clip = {
+        "x": max(0.0, float(box["x"])),
+        "y": max(0.0, float(box["y"])),
+        "width": float(box["width"]),
+        "height": float(box["height"]),
+    }
+    img_bytes = page.screenshot(clip=clip)
+    raw_text = ocr.classification(img_bytes) or ""
+    return re.sub(r"[^A-Za-z0-9]", "", str(raw_text)).strip()
+
+
+def _perform_auto_login(page: Page, context: BrowserContext, cfg: Dict[str, Any], target_url: str, jira_id: str) -> None:
+    username = (cfg.get("username") or "").strip()
+    password = cfg.get("password") or ""
+    if not username or not password:
+        raise RuntimeError("jira_fetcher/jira_auth.local.json 中未填写 username / password。")
+
+    try:
+        page.wait_for_selector("input", timeout=10000)
+    except Exception:
+        pass
+    time.sleep(0.8)
+
+    user_selectors = [
+        cfg.get("username_selector", ""),
+        'input[placeholder*="账号"]',
+        'input[placeholder*="用户名"]',
+        'input[placeholder*="工号"]',
+        'input[placeholder*="邮箱"]',
+        'input[name*="user" i]',
+        'input[name*="account" i]',
+    ]
+    pwd_selectors = [
+        cfg.get("password_selector", ""),
+        'input[placeholder*="LDAP密码" i]',
+        'input[placeholder*="密码"]',
+        'input[type="password"]',
+        'input[name*="pass" i]',
+    ]
+    captcha_selectors = [
+        cfg.get("captcha_selector", ""),
+        'input[placeholder*="验证码"]',
+        'input[name*="captcha" i]',
+        'input[name*="code" i]',
+    ]
+    submit_selectors = [
+        cfg.get("submit_selector", ""),
+        'button:has-text("登录")',
+        'button:has-text("登 录")',
+        'button[type="submit"]',
+        'input[type="submit"]',
+        ".login-btn",
+    ]
+
+    last_code = ""
+    for attempt in range(1, MAX_AUTO_LOGIN_ATTEMPTS + 1):
+        # 每次重试前先确认是否已经完成跳转
+        if not _is_login_page(page, jira_id):
+            break
+
+        ok_user = _fill_first_visible(page, user_selectors, username) or _fill_visible_input_by_index(page, 0, username)
+        ok_pwd = _fill_first_visible(page, pwd_selectors, password) or _fill_visible_input_by_index(page, 1, password)
+        if not ok_user or not ok_pwd:
+            # 找不到输入框时先缓冲 2 秒再确认，避免刚好处于跳转瞬间误报错
+            time.sleep(2.0)
+            if not _is_login_page(page, jira_id):
+                break
+            try:
+                page.screenshot(path=str(DEBUG_SCREENSHOT_PATH), full_page=True)
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"自动填写账号密码失败(user={ok_user}, pwd={ok_pwd})，已保存调试截图至 {DEBUG_SCREENSHOT_PATH}"
+            )
+
+        cap_box = _find_captcha_box(page)
+        if cap_box:
+            # 第 2 次及以后先点击验证码图刷新换一张新的
+            if attempt > 1:
+                page.mouse.click(cap_box["x"] + cap_box["width"] / 2, cap_box["y"] + cap_box["height"] / 2)
+                time.sleep(1.0)
+                cap_box = _find_captcha_box(page) or cap_box
+
+            code = _recognize_captcha(page, cap_box)
+            last_code = code
+            if len(code) < 3:
+                continue
+
+            ok_cap = _fill_first_visible(page, captcha_selectors, code) or _fill_visible_input_by_index(page, 2, code)
+            if not ok_cap:
+                if not _is_login_page(page, jira_id):
+                    break
+                raise RuntimeError("已识别验证码，但未能定位验证码输入框。")
+
+        clicked = _click_first_visible(page, submit_selectors)
+        if not clicked:
+            page.keyboard.press("Enter")
+
+        # 放宽至最多等待 12 秒（覆盖 SSO 重定向与详情页 SPA 首屏渲染）
+        step_deadline = time.time() + 12.0
+        while time.time() < step_deadline:
+            time.sleep(0.5)
+            if not _is_login_page(page, jira_id):
+                break
+
+        if not _is_login_page(page, jira_id):
+            break
+
+    if _is_login_page(page, jira_id):
+        try:
+            page.screenshot(path=str(DEBUG_SCREENSHOT_PATH), full_page=True)
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"连续自动登录 {MAX_AUTO_LOGIN_ATTEMPTS} 次均未通过（末次识别验证码='{last_code}'），"
+            f"请检查 jira_auth.local.json 中账号密码是否正确，调试截图已保存至 {DEBUG_SCREENSHOT_PATH}"
+        )
+
+    if "dhomejira/detail" not in (page.url or "").lower():
+        page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+
+    context.storage_state(path=str(STORAGE_STATE_PATH))
+
+
+def _wait_detail_rendered(page: Page, jira_id: str, timeout_ms: int) -> None:
+    try:
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 10000))
+    except Exception:
+        pass
+
+    try:
+        page.wait_for_function(
+            """(jid) => {
+                const txt = document.body ? (document.body.innerText || '') : '';
+                const links = Array.from(document.querySelectorAll('a[href]'));
+                const hasFileLink = links.some(a => /\\.(tar\\.gz|tgz|zip|tar|db3|gz)(\\?|$)/i.test(a.href || a.innerText || ''));
+                return hasFileLink || (txt.includes(jid) && txt.includes('评论'));
+            }""",
+            arg=jira_id,
+            timeout=timeout_ms,
+        )
+    except Exception:
+        pass
+
+    # 向下滚动一次，确保异步评论区的日志链接全部挂载
+    try:
+        page.evaluate("() => window.scrollTo(0, document.body.scrollHeight)")
+    except Exception:
+        pass
+    time.sleep(1.5)
+
+
+def _extract_issue_and_links(page: Page, jira_id: str) -> Dict[str, Any]:
+    raw = page.evaluate(
+        """() => {
+            const bodyText = document.body ? (document.body.innerText || '') : '';
+            let title = '';
+            const hCandidates = document.querySelectorAll('h1, h2, .issue-title, .jira-title, [class*="title"]');
+            for (const el of hCandidates) {
+                const t = (el.innerText || '').trim();
+                if (t.length >= 6 && t.length <= 200 && !t.includes('数据中台') && !t.includes('首页')) {
+                    if (t.includes('[') || t.includes('误差') || t.includes('精停') || t.length > title.length) {
+                        title = t;
+                        if (t.includes('[')) break;
+                    }
+                }
+            }
+
+            const links = [];
+            const seen = new Set();
+            document.querySelectorAll('a[href]').forEach(a => {
+                const href = (a.href || '').trim();
+                const text = (a.innerText || a.textContent || '').trim();
+                if (!href || href.startsWith('javascript:') || href.startsWith('#')) return;
+                const key = href + '||' + text;
+                if (seen.has(key)) return;
+                seen.add(key);
+
+                let ctx = '';
+                const parent = a.closest('div, li, p, td');
+                if (parent && parent.innerText) {
+                    ctx = parent.innerText.replace(/\\s+/g, ' ').trim().slice(0, 140);
+                }
+                links.push({ text, href, context: ctx });
+            });
+            return { title, bodyText: bodyText.slice(0, 4000), links };
+        }"""
+    )
+
+    body_text = raw.get("bodyText") or ""
+    issue_title = raw.get("title") or ""
+    if not issue_title:
+        for line in body_text.splitlines():
+            s = line.strip()
+            if s.startswith("[") and len(s) >= 8:
+                issue_title = s
+                break
+
+    if issue_title and "\n" in issue_title:
+        issue_title = issue_title.splitlines()[-1].strip()
+
+    project_name = ""
+    m_proj = re.search(r"项目号[：:\s]*([^\n\r]+)", body_text)
+    if m_proj:
+     project_name = m_proj.group(1).strip()        
+
+    occur_time = ""
+    m_time = re.search(r"发生时间[：:\s]*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})", body_text)
+    if m_time:
+        occur_time = m_time.group(1)
+
+    vehicle = ""
+    m_veh = re.search(r"车号[：:\s]*([^\n\r]+)", body_text)
+    if m_veh:
+        vehicle = m_veh.group(1).strip()
+
+    all_files: List[Dict[str, Any]] = []
+    seen_urls = set()
+
+    for item in raw.get("links") or []:
+        href = item.get("href") or ""
+        text = item.get("text") or ""
+        ctx = item.get("context") or ""
+        parsed = urllib.parse.urlparse(href)
+        url_basename = urllib.parse.unquote(Path(parsed.path).name)
+        filename = text if any(text.lower().endswith(ext) for ext in ALL_FILE_EXTENSIONS) else (url_basename or text)
+        low_name = filename.lower()
+        low_href = href.lower()
+
+        is_archive = any(low_name.endswith(ext) or parsed.path.lower().endswith(ext) for ext in ARCHIVE_EXTENSIONS)
+        is_file = is_archive or any(low_name.endswith(ext) or parsed.path.lower().endswith(ext) for ext in ALL_FILE_EXTENSIONS)
+        has_log = ("log" in low_name) or ("log" in parsed.path.lower())
+
+        if not is_file and not (has_log and "download" in low_href):
+            continue
+        if href in seen_urls:
+            continue
+        seen_urls.add(href)
+
+        all_files.append({
+            "filename": filename or href,
+            "url": href,
+            "context": ctx,
+            "is_archive": is_archive,
+            "has_log": has_log,
+            "is_log_archive": bool(is_archive and has_log),
+        })
+
+    all_files.sort(key=lambda x: (not x["is_log_archive"], not x["has_log"], not x["is_archive"], x["filename"]))
+
+    return {
+        "jira_id": jira_id,
+        "detail_url": DETAIL_URL_TEMPLATE.format(jira_id=jira_id),
+        "title": issue_title,
+        "vehicle": vehicle,
+        "occur_time": occur_time,
+        "files": all_files,
+        "log_archive_count": sum(1 for f in all_files if f["is_log_archive"]),
+        "project_name": project_name,
+    }
+
+
+def fetch_jira_issue_sync(raw_jira_id: str, force_relogin: bool = False) -> Dict[str, Any]:
+    jira_id = normalize_jira_id(raw_jira_id)
+    if not jira_id:
+        raise ValueError("请输入有效的问题单号，例如 HH-257699")
+
+    cfg = load_auth_config()
+    target_url = DETAIL_URL_TEMPLATE.format(jira_id=jira_id)
+
+    with _BROWSER_LOCK:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=bool(cfg.get("headless", True)))
+            try:
+                ctx_kwargs: Dict[str, Any] = {"ignore_https_errors": not bool(cfg.get("verify_ssl", False))}
+                if not force_relogin and STORAGE_STATE_PATH.is_file():
+                    ctx_kwargs["storage_state"] = str(STORAGE_STATE_PATH)
+
+                context = browser.new_context(**ctx_kwargs)
+                page = context.new_page()
+                page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+
+                # 等待 SPA 完成登录跳转或直接渲染详情页（最多 8 秒）
+                wait_deadline = time.time() + 8.0
+                while time.time() < wait_deadline:
+                    if _is_login_page(page, jira_id) or _is_detail_page_loaded(page, jira_id):
+                        break
+                    time.sleep(0.5)
+
+                if _is_login_page(page, jira_id):
+                    _perform_auto_login(page, context, cfg, target_url, jira_id)
+
+                _wait_detail_rendered(page, jira_id, int(cfg.get("page_wait_ms", 15000)))
+                result = _extract_issue_and_links(page, jira_id)
+                result["final_url"] = page.url
+
+                if result["files"] or result["title"]:
+                    try:
+                        context.storage_state(path=str(STORAGE_STATE_PATH))
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        page.screenshot(path=str(DEBUG_SCREENSHOT_PATH), full_page=True)
+                    except Exception:
+                        pass
+                return result
+            finally:
+                browser.close()
+
+
+def _extract_json_error(raw_bytes: bytes) -> str:
+    """若服务端返回 JSON 格式报错（如 code=500 服务器内部错误），解码出可读中文信息。"""
+    try:
+        text = raw_bytes.decode("utf-8", errors="replace").strip()
+        if not text.startswith("{"):
+            return ""
+        obj = json.loads(text)
+        if not isinstance(obj, dict):
+            return ""
+        code = str(obj.get("code") or "")
+        err = str(obj.get("error") or obj.get("message") or "")
+        msg = str(obj.get("msg") or "")
+        if code in ("500", "400", "401", "403", "404") or msg.lower() == "fail" or err:
+            parts = [p for p in (f"code={code}" if code else "", err, msg) if p]
+            return " / ".join(parts)
+    except Exception:
+        pass
+    return ""
+
+
+def _build_requests_session_from_storage(verify_ssl: bool, referer: str = "") -> requests.Session:
+    sess = requests.Session()
+    sess.verify = verify_ssl
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+    }
+    if referer:
+        headers["Referer"] = referer
+    sess.headers.update(headers)
+    if STORAGE_STATE_PATH.is_file():
+        try:
+            state = json.loads(STORAGE_STATE_PATH.read_text(encoding="utf-8"))
+            for c in state.get("cookies", []):
+                sess.cookies.set(
+                    c["name"],
+                    c["value"],
+                    domain=c.get("domain"),
+                    path=c.get("path", "/"),
+                )
+        except Exception:
+            pass
+    return sess
+
+def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> bool:
+    name_low = archive_path.name.lower()
+    dest_real = os.path.realpath(str(dest_dir))
+
+    if name_low.endswith((".tar.gz", ".tgz", ".tar")):
+        mode = "r:gz" if name_low.endswith((".tar.gz", ".tgz")) else "r:"
+        with tarfile.open(str(archive_path), mode) as tf:
+            for member in tf.getmembers():
+                target = os.path.realpath(os.path.join(dest_real, member.name))
+                if not target.startswith(dest_real + os.sep) and target != dest_real:
+                    raise RuntimeError(f"检测到不安全的压缩包路径: {member.name}")
+            tf.extractall(path=dest_real)
+        return True
+
+    if name_low.endswith(".zip"):
+        with zipfile.ZipFile(str(archive_path), "r") as zf:
+            for info in zf.infolist():
+                target = os.path.realpath(os.path.join(dest_real, info.filename))
+                if not target.startswith(dest_real + os.sep) and target != dest_real:
+                    raise RuntimeError(f"检测到不安全的 ZIP 路径: {info.filename}")
+            zf.extractall(path=dest_real)
+        return True
+
+    return False
+
+
+def _download_via_playwright_fallback(
+    detail_url: str,
+    jira_id: str,
+    file_url: str,
+    filename: str,
+    dest_path: Path,
+    cfg: Dict[str, Any],
+) -> int:
+    """打开原问题单详情页模拟点击链接下载（保留完整 Referer、Cookie 与页面上下文）。"""
+    with _BROWSER_LOCK:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=bool(cfg.get("headless", True)))
+            try:
+                ctx_kwargs: Dict[str, Any] = {
+                    "accept_downloads": True,
+                    "ignore_https_errors": not bool(cfg.get("verify_ssl", False)),
+                }
+                if STORAGE_STATE_PATH.is_file():
+                    ctx_kwargs["storage_state"] = str(STORAGE_STATE_PATH)
+                context = browser.new_context(**ctx_kwargs)
+                page = context.new_page()
+                page.goto(detail_url, wait_until="domcontentloaded", timeout=30000)
+                _wait_detail_rendered(page, jira_id, int(cfg.get("page_wait_ms", 15000)))
+
+                # 在详情页里优先按文件名定位链接点击
+                target = page.locator(f'a:has-text("{filename}")').first
+                if target.count() == 0:
+                    target = page.locator(f'a[href="{file_url}"]').first
+
+                try:
+                    with page.expect_download(timeout=25000) as dl_info:
+                        if target.count() > 0:
+                            target.click()
+                        else:
+                            page.goto(file_url, wait_until="commit", timeout=25000)
+                    download = dl_info.value
+                    download.save_as(str(dest_path))
+                    return dest_path.stat().st_size if dest_path.is_file() else 0
+                except Exception:
+                    # 点击后若未触发下载，检查新开标签页或当前页是否返回了 JSON 报错
+                    for pg in reversed(context.pages):
+                        try:
+                            body = pg.evaluate(
+                                "() => (document.body && document.body.innerText) ? document.body.innerText : ''"
+                            )
+                            j_err = _extract_json_error(body.encode("utf-8", errors="ignore"))
+                            if j_err:
+                                raise RuntimeError(f"远端数据中台返回错误: {j_err}")
+                        except RuntimeError:
+                            raise
+                        except Exception:
+                            continue
+                    raise RuntimeError("在问题单页面点击下载未触发文件保存（远端接口可能已失效或返回错误）。")
+            finally:
+                browser.close()
+
+
+def download_jira_file_sync(
+    jira_id: str,
+    file_url: str,
+    filename: str,
+    auto_extract: bool = True,
+    project_name: str = "",
+    vehicle: str = "",
+    occur_time: str = "",
+    title: str = "",
+    progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    cfg = load_auth_config()
+    norm_jid = normalize_jira_id(jira_id) or "jira"
+    detail_url = DETAIL_URL_TEMPLATE.format(jira_id=norm_jid)
+    safe_fname = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(filename or "log_archive.tar.gz"))
+    if not safe_fname:
+        safe_fname = "log_archive.tar.gz"
+
+    staging_dir = create_staging_dir(prefix="jira")
+    archive_path = staging_dir / safe_fname
+
+    def _emit(payload: Dict[str, Any]) -> None:
+        if progress_cb:
+            progress_cb(payload)
+
+    try:
+        _emit({"status": "downloading", "downloaded_bytes": 0, "total_bytes": 0, "percent": 0, "message": f"开始下载 {safe_fname}..."})
+
+        need_pw_fallback = False
+        server_err_msg = ""
+        sess = _build_requests_session_from_storage(
+            verify_ssl=bool(cfg.get("verify_ssl", False)),
+            referer=detail_url,
+        )
+        try:
+            with sess.get(file_url, stream=True, timeout=(20, 600), allow_redirects=True) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if resp.status_code >= 400 or any(t in ctype for t in ("text/html", "application/json", "text/plain")):
+                    preview = b""
+                    for chunk in resp.iter_content(chunk_size=4096):
+                        preview = chunk
+                        break
+                    server_err_msg = _extract_json_error(preview)
+                    need_pw_fallback = True
+                else:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    downloaded = 0
+                    last_report = 0.0
+                    with open(str(archive_path), "wb") as f:
+                        for chunk in resp.iter_content(chunk_size=1024 * 256):
+                            if not chunk:
+                                continue
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            now = time.time()
+                            if now - last_report >= 0.3:
+                                last_report = now
+                                pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
+                                _emit({
+                                    "status": "downloading",
+                                    "downloaded_bytes": downloaded,
+                                    "total_bytes": total,
+                                    "percent": pct,
+                                    "message": f"正在下载 {safe_fname}...",
+                                })
+                    if archive_path.is_file() and archive_path.stat().st_size < 4096:
+                        j_err = _extract_json_error(archive_path.read_bytes())
+                        if j_err:
+                            server_err_msg = j_err
+                            archive_path.unlink()
+                            need_pw_fallback = True
+        except Exception as exc:
+            server_err_msg = server_err_msg or str(exc)
+            need_pw_fallback = True
+
+        if need_pw_fallback:
+            _emit({"status": "downloading", "percent": 0, "message": "直链下载受限，正在通过原问题单页面模拟点击下载..."})
+            try:
+                size = _download_via_playwright_fallback(detail_url, norm_jid, file_url, filename, archive_path, cfg)
+                _emit({"status": "downloading", "downloaded_bytes": size, "total_bytes": size, "percent": 100})
+            except Exception as pw_exc:
+                detail = server_err_msg or str(pw_exc)
+                raise RuntimeError(
+                    f"下载失败（{detail}）。请先在原问题单页面确认该压缩包是否还能正常下载。"
+                )
+
+        if not archive_path.is_file() or archive_path.stat().st_size == 0:
+            raise RuntimeError("文件下载失败或下载到的文件为空。")
+
+        if archive_path.stat().st_size < 4096:
+            j_err = _extract_json_error(archive_path.read_bytes())
+            if j_err:
+                archive_path.unlink()
+                raise RuntimeError(f"远端数据中台返回错误: {j_err}")
+
+        size_bytes = archive_path.stat().st_size
+        extracted = False
+        if auto_extract:
+            _emit({"status": "extracting", "percent": 100, "message": f"正在解压并归档 {safe_fname}..."})
+            extracted = _safe_extract_archive(archive_path, staging_dir)
+
+        # 按统一规则归档到 workspace/项目名称/车号/日期/问题单号
+        hints = "\n".join([file_url, filename, title, vehicle])
+        archived = finalize_workspace_dir(
+            staging_dir=staging_dir,
+            project_name=project_name,
+            vehicle=vehicle,
+            date_str=occur_time,
+            jira_id=norm_jid,
+            extra_hints=hints,
+        )
+
+        return {
+            "log_dir": archived["log_dir"],
+            "project_name": archived["project_name"],
+            "vehicle": archived["vehicle"],
+            "date": archived["date"],
+            "jira_id": archived["jira_id"],
+            "archive_path": str(Path(archived["log_dir"]) / safe_fname),
+            "filename": safe_fname,
+            "size_bytes": size_bytes,
+            "extracted": extracted,
+        }
+    except Exception:
+        # 下载或解压失败时清理临时目录
+        import shutil as _shutil
+        _shutil.rmtree(str(staging_dir), ignore_errors=True)
+        raise
+
+
+def interactive_login_cli() -> None:
+    """备用手动有头登录辅助。"""
+    cfg = load_auth_config()
+    test_url = DETAIL_URL_TEMPLATE.format(jira_id="HH-257699")
+    print(f"正在打开浏览器，登录进入详情页后会自动保存登录态至: {STORAGE_STATE_PATH}")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=False)
+        context = browser.new_context(ignore_https_errors=not bool(cfg.get("verify_ssl", False)))
+        page = context.new_page()
+        page.goto(test_url, wait_until="domcontentloaded", timeout=60000)
+        deadline = time.time() + 180
+        while time.time() < deadline:
+            time.sleep(1.0)
+            if _is_detail_page_loaded(page, "HH-257699"):
+                time.sleep(1.5)
+                context.storage_state(path=str(STORAGE_STATE_PATH))
+                print(f"登录成功！会话已保存到 {STORAGE_STATE_PATH}")
+                browser.close()
+                return
+        browser.close()
+        print("等待超时，未检测到登录成功。")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Jira Playwright 全自动登录与抓取调试工具")
+    parser.add_argument("--login", action="store_true", help="打开可见浏览器手动登录并保存登录态")
+    parser.add_argument("--test", type=str, default="", help="测试全自动登录并抓取指定问题单，如 HH-257699")
+    parser.add_argument("--relogin", action="store_true", help="忽略缓存强制重新走自动登录")
+    args = parser.parse_args()
+    if args.login:
+        interactive_login_cli()
+    elif args.test:
+        res = fetch_jira_issue_sync(args.test, force_relogin=args.relogin)
+        print(json.dumps(res, ensure_ascii=False, indent=2))

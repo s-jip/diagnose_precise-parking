@@ -1,0 +1,117 @@
+import asyncio
+import threading
+import uuid
+from typing import Any, Dict
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from .browser_client import download_jira_file_sync, fetch_jira_issue_sync
+from .config import STORAGE_STATE_PATH, load_auth_config
+
+router = APIRouter(prefix="/api/jira", tags=["jira_fetcher"])
+
+_DOWNLOAD_JOBS: Dict[str, Dict[str, Any]] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+class JiraFetchRequest(BaseModel):
+    jira_id: str = Field(..., min_length=1, description="问题单号，例如 HH-257699")
+    force_relogin: bool = Field(default=False, description="是否忽略缓存登录态强制重新登录")
+
+
+class JiraDownloadRequest(BaseModel):
+    jira_id: str = Field(..., min_length=1)
+    file_url: str = Field(..., min_length=1)
+    filename: str = Field(..., min_length=1)
+    auto_extract: bool = Field(default=True, description="下载后自动解压压缩包")
+    project_name: str = Field(default="", description="项目名称/项目号")
+    vehicle: str = Field(default="", description="车号")
+    occur_time: str = Field(default="", description="发生时间")
+    title: str = Field(default="", description="问题单标题")
+
+
+@router.get("/status")
+def jira_auth_status():
+    cfg = load_auth_config()
+    return {
+        "has_credentials": bool((cfg.get("username") or "").strip() and cfg.get("password")),
+        "has_cached_session": STORAGE_STATE_PATH.is_file(),
+    }
+
+
+@router.post("/reset_session")
+def reset_jira_session():
+    if STORAGE_STATE_PATH.is_file():
+        STORAGE_STATE_PATH.unlink()
+    return {"ok": True, "message": "已清除本地缓存登录态，下次查询将自动重新登录"}
+
+
+@router.post("/fetch")
+async def fetch_jira_issue(req: JiraFetchRequest):
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(None, fetch_jira_issue_sync, req.jira_id, req.force_relogin)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/download")
+def start_jira_download(req: JiraDownloadRequest):
+    job_id = uuid.uuid4().hex[:12]
+    with _JOBS_LOCK:
+        _DOWNLOAD_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "queued",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "percent": 0,
+            "message": "任务已创建，准备下载...",
+            "result": None,
+            "error": "",
+        }
+
+    def _progress_cb(update: Dict[str, Any]) -> None:
+        with _JOBS_LOCK:
+            if job_id in _DOWNLOAD_JOBS:
+                _DOWNLOAD_JOBS[job_id].update(update)
+
+    def _worker() -> None:
+        try:
+            res = download_jira_file_sync(
+                jira_id=req.jira_id,
+                file_url=req.file_url,
+                filename=req.filename,
+                auto_extract=req.auto_extract,
+                project_name=req.project_name,
+                vehicle=req.vehicle,
+                occur_time=req.occur_time,
+                title=req.title,
+                progress_cb=_progress_cb,
+            )
+            with _JOBS_LOCK:
+                _DOWNLOAD_JOBS[job_id].update({
+                    "status": "done",
+                    "percent": 100,
+                    "message": "下载与处理完成",
+                    "result": res,
+                })
+        except Exception as exc:
+            with _JOBS_LOCK:
+                _DOWNLOAD_JOBS[job_id].update({
+                    "status": "error",
+                    "error": str(exc),
+                    "message": f"下载失败: {exc}",
+                })
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": job_id}
+
+
+@router.get("/download_status/{job_id}")
+def get_jira_download_status(job_id: str):
+    with _JOBS_LOCK:
+        job = _DOWNLOAD_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="未找到对应的下载任务")
+    return job
