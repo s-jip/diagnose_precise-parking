@@ -1,18 +1,36 @@
 pp_web_viewer/
-├── server.py                  # 原有主服务（仅需加 2 行挂载 ai_agent.router）
-├── pcd_utils.py
+├── server.py                      # 主服务（挂载 ai_agent/jira_fetcher 路由；上传解压、日志解析、CSV 去重与跨小时字段补全、曲线/PCD/虚拟滚动原文日志接口）
+├── workspace_layout.py            # 统一 4 级归档规则（workspace/<项目名称>/<车号>/<日志日期>/<问题单号>）与 _tmp/ 临时中转
+├── pcd_utils.py                   # PCD 点云自动匹配、二进制/ASCII 解析与前后雷达拆分
+├── requirements.txt               # Python 运行依赖（FastAPI、Playwright、ddddocr、pandas 等）
+├── README.md                      # 项目部署与使用说明
 ├── static/
-│   ├── index.html             # 原有页面（仅引入下方 2 个抽屉资源，不撑爆主文件）
-│   ├── ai_drawer.css          # 可折叠 AI 抽屉样式
-│   └── ai_drawer.js           # 抽屉交互、流式渲染、点击行号/任务联动主页面
-└── ai_agent/
-    ├── __init__.py
-    ├── config.py              # 主备免费模型池、并发上限、超时、驱动切换(opencode/openai)
-    ├── opencode.json          # OpenCode 专用只读配置（锁死写文件/危险命令权限）
-    ├── router.py              # FastAPI 接口：流式对话、模型列表、新建/重置会话
-    ├── runner.py              # 调用 OpenCode（会话隔离、流式解析工具轨迹、限流自动切备选模型）
-    ├── context_builder.py     # 把页面现场(任务/路径/行号/补偿/PCD摘要) + rules/ 拼成精准指令
-    └── rules/                 # 团队排查规则库（纯 Markdown，随时改规则，不用动 Python 代码）
-        ├── sop.md             # 总排查步骤与输出格式规范（强制给证据与行号、禁止编造）
-        ├── fault_dict.md      # 常见异常字典（reset_reason、wrong_container_request、±3cm 判定等）
-        └── pcd_rules.md       # 点云坐标系、前后雷达、after_disable 补偿(x / -yaw)规则说明
+│   ├── index.html                 # 主页面（常驻醒目问题条、蓝紫橙标签与彩色曲线按钮、精简 3D 点云/补偿/两点测距、虚拟滚动原文日志、常驻 CSV 表、上传填单号）
+│   ├── ai_drawer.css              # 可折叠 AI 诊断抽屉样式
+│   ├── ai_drawer.js               # AI 抽屉交互、流式渲染、点击行号/任务联动主页面
+│   ├── jira_modal.css             # 问题单拉取弹窗样式
+│   └── jira_modal.js              # 问题单拉取交互（自动抓取日志列表、下载进度轮询、自动归档解析、同步问题给 AI）
+├── jira_fetcher/
+│   ├── __init__.py
+│   ├── config.py                  # 数据中台地址模板、认证配置读取、Cookie 与调试截图路径管理
+│   ├── browser_client.py          # Playwright + ddddocr 全自动登录、问题单与日志链接抓取、流式下载/页面点击兜底、解压后删原包、.jira_meta.json 持久化
+│   ├── router.py                  # FastAPI 接口：抓取问题单、后台异步下载、进度轮询、补拉缓存问题单描述(/sync_meta)
+│   ├── jira_auth.local.json       # [本地敏感/不入库] 个人数据中台账号密码配置
+│   └── storage_state.json         # [运行时缓存/不入库] Playwright 登录态 Cookie 缓存
+├── ai_agent/
+│   ├── __init__.py
+│   ├── config.py                  # 主备免费模型池、并发上限、超时、驱动切换(opencode/openai)
+│   ├── opencode.json              # OpenCode 专用只读配置（锁死写文件/危险命令权限）
+│   ├── router.py                  # FastAPI 接口：流式对话、模型列表、新建/重置会话
+│   ├── runner.py                  # 调用 OpenCode（会话隔离、流式解析工具轨迹、限流自动切备选模型）
+│   ├── context_builder.py         # 把页面现场(任务/路径/行号/补偿/PCD摘要) + rules/ 拼成精准指令
+│   └── rules/                     # 团队排查规则库（纯 Markdown，随时改规则，不用动 Python 代码）
+│       ├── sop.md                 # 总排查步骤与输出格式规范（强制给证据与行号、禁止编造）
+│       ├── fault_dict.md          # 常见异常字典（reset_reason、wrong_container_request、±3cm 判定等）
+│       └── pcd_rules.md           # 点云坐标系、前后雷达、after_disable 补偿(x / -yaw)规则说明
+└── workspace/                     # [运行时数据/不入库] 统一日志工作区（手动上传与问题单拉取共用同一套目录规则）
+    ├── _tmp/                      # 下载/上传解压临时目录（归档完成后自动移走或清理）
+    └── <项目名称>/<车号>/<日志日期>/<问题单号>/
+        ├── .jira_meta.json        # 持久化缓存的问题单标题与元信息（打开历史目录直接秒读）
+        ├── uto_precise_parking_all_logs_statistics.csv  # 解析生成的精停任务统计表
+        └── ...                    # 解压后的原文 .log、3D 点云 .pcd 与单次任务曲线子目录
