@@ -281,7 +281,6 @@
             <label style="cursor:pointer;display:flex;align-items:center;gap:4px">
               <input type="checkbox" id="jiraForceReloginChk" /> 忽略缓存强制重新登录
             </label>
-            <span style="color:#64748b">归档规则: workspace/项目/车号/日期/JIRA单号</span>
           </div>
 
           <div id="jiraErrorBox" class="jira-err-box" style="display:none"></div>
