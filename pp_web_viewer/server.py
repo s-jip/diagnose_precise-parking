@@ -76,30 +76,50 @@ def _clean_val(v: Any) -> Any:
 
 
 def _unzip_all(target_dir: str) -> List[str]:
-    """解压目录下所有 .zip / .tar.gz / .tgz / .tar 文件（已存在非空目录则跳过）"""
+    """递归解压目录下所有 .zip / .tar.gz / .tgz / .tar；位于 workspace 内的压缩包解压后自动删除以防重复解析"""
     extracted = []
-    for root, _, files in os.walk(target_dir):
-        for fname in files:
-            low = fname.lower()
-            fpath = os.path.join(root, fname)
-            if low.endswith(".zip"):
-                out_dir = os.path.join(root, os.path.splitext(fname)[0])
-                if os.path.exists(out_dir) and os.listdir(out_dir):
+    delete_after = _is_subpath(target_dir, WORKSPACE_DIR)
+
+    for _ in range(5):
+        found_any = False
+        for root, _, files in os.walk(target_dir):
+            for fname in list(files):
+                low = fname.lower()
+                fpath = os.path.join(root, fname)
+                if not os.path.isfile(fpath):
                     continue
-                os.makedirs(out_dir, exist_ok=True)
-                with zipfile.ZipFile(fpath, "r") as zf:
-                    zf.extractall(out_dir)
-                extracted.append(fpath)
-            elif low.endswith((".tar.gz", ".tgz", ".tar")):
-                stem = fname[:-7] if low.endswith(".tar.gz") else os.path.splitext(fname)[0]
-                out_dir = os.path.join(root, stem)
-                if os.path.exists(out_dir) and os.listdir(out_dir):
-                    continue
-                os.makedirs(out_dir, exist_ok=True)
-                mode = "r:gz" if low.endswith((".tar.gz", ".tgz")) else "r:"
-                with tarfile.open(fpath, mode) as tf:
-                    tf.extractall(out_dir)
-                extracted.append(fpath)
+                if low.endswith(".zip"):
+                    out_dir = os.path.join(root, os.path.splitext(fname)[0])
+                    if not delete_after and os.path.exists(out_dir) and os.listdir(out_dir):
+                        continue
+                    os.makedirs(out_dir, exist_ok=True)
+                    with zipfile.ZipFile(fpath, "r") as zf:
+                        zf.extractall(out_dir)
+                    if delete_after:
+                        try:
+                            os.remove(fpath)
+                        except OSError:
+                            pass
+                    extracted.append(fpath)
+                    found_any = True
+                elif low.endswith((".tar.gz", ".tgz", ".tar")):
+                    stem = fname[:-7] if low.endswith(".tar.gz") else os.path.splitext(fname)[0]
+                    out_dir = os.path.join(root, stem)
+                    if not delete_after and os.path.exists(out_dir) and os.listdir(out_dir):
+                        continue
+                    os.makedirs(out_dir, exist_ok=True)
+                    mode = "r:gz" if low.endswith((".tar.gz", ".tgz")) else "r:"
+                    with tarfile.open(fpath, mode) as tf:
+                        tf.extractall(out_dir)
+                    if delete_after:
+                        try:
+                            os.remove(fpath)
+                        except OSError:
+                            pass
+                    extracted.append(fpath)
+                    found_any = True
+        if not found_any:
+            break
     return extracted
 
 
@@ -341,6 +361,112 @@ def _cleanup_empty_ws_parents(dir_path: str) -> None:
         except OSError:
             break
         cur = os.path.dirname(cur)
+
+
+def _clean_old_parse_outputs(abs_log_dir: str) -> None:
+    """强制重新解析前仅清理旧的统计 CSV 与无 CSV 标记，绝不删除任何日志文件或目录"""
+    for fname in ("uto_precise_parking_all_logs_statistics.csv", ".pp_parsed_no_csv"):
+        p = os.path.join(abs_log_dir, fname)
+        if os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    for root, dirs, files in os.walk(abs_log_dir):
+        has_raw_pp_log = any(
+            f.lower().endswith(".log") and "uto_precise_parking" in f.lower() and not f.startswith("merged_")
+            for f in files
+        )
+        if not has_raw_pp_log:
+            continue
+        for f in list(files):
+            if f.startswith("merged_uto_precise_parking"):
+                try:
+                    os.remove(os.path.join(root, f))
+                except OSError:
+                    pass
+        for d in list(dirs):
+            if d.startswith("merged_uto_precise_parking"):
+                shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+                dirs.remove(d)
+
+
+def _deduplicate_tasks_df(df: pd.DataFrame) -> pd.DataFrame:
+    """按 (task_seq, task_begin_time, task_end_time) 去重，优先保留元信息完整且来自 merged_ 日志的记录"""
+    if df.empty or "task_seq" not in df.columns:
+        return df
+
+    def _norm(v: Any) -> str:
+        if v is None or pd.isna(v):
+            return ""
+        s = str(v).strip()
+        return "" if s.lower() in ("nan", "none", "null") else s
+
+    meta_cols = [c for c in ("software_version", "project_name", "license_plate", "target_device_id", "work_status") if c in df.columns]
+    best_by_key: Dict[Tuple[str, ...], Tuple[Tuple[int, int, int], int]] = {}
+    keep_order: List[Tuple[str, ...]] = []
+
+    for idx, row in df.iterrows():
+        seq_s = _norm(row.get("task_seq"))
+        begin_s = _norm(row.get("task_begin_time"))
+        end_s = _norm(row.get("task_end_time"))
+        if begin_s:
+            key = (seq_s, begin_s, end_s)
+        else:
+            key = (seq_s, _norm(row.get("task_line_num")), os.path.basename(_norm(row.get("log_path"))))
+
+        meta_score = sum(1 for c in meta_cols if _norm(row.get(c)))
+        is_merged = 1 if "merged_" in os.path.basename(_norm(row.get("log_path"))).lower() else 0
+        score = (meta_score, is_merged, -int(idx))
+
+        if key not in best_by_key:
+            best_by_key[key] = (score, idx)
+            keep_order.append(key)
+        elif score > best_by_key[key][0]:
+            best_by_key[key] = (score, idx)
+
+    return df.loc[[best_by_key[k][1] for k in keep_order]].reset_index(drop=True)
+
+
+def _fill_missing_pkg_meta(df: pd.DataFrame, abs_log_dir: str) -> pd.DataFrame:
+    """
+    补齐同日志包内因整点日志切分缺失的车辆级公共字段（project_name / license_plate / software_version）：
+    1. 优先用同一 CSV 内相邻非空任务前向/后向补全（ffill -> bfill）；
+    2. 若整张表均缺失，再从 workspace/<项目>/<车号>/... 目录名兜底补齐。
+    """
+    if df.empty:
+        return df
+
+    df = df.copy()
+
+    def _is_blank(v: Any) -> bool:
+        if v is None or pd.isna(v):
+            return True
+        s = str(v).strip()
+        return (not s) or s.lower() in ("nan", "none", "null", "-")
+
+    dir_fallback: Dict[str, str] = {}
+    abs_ws = os.path.abspath(WORKSPACE_DIR)
+    abs_dir = os.path.abspath(abs_log_dir)
+    if _is_subpath(abs_dir, abs_ws) and abs_dir != abs_ws:
+        rel_parts = os.path.relpath(abs_dir, abs_ws).split(os.sep)
+        if len(rel_parts) >= 2:
+            if rel_parts[0] and rel_parts[0] != "unknown_project":
+                dir_fallback["project_name"] = rel_parts[0]
+            if rel_parts[1] and rel_parts[1] not in ("unknown_vehicle", "unknown_car"):
+                dir_fallback["license_plate"] = rel_parts[1]
+
+    for col in ("project_name", "license_plate", "software_version"):
+        if col not in df.columns:
+            continue
+        cleaned = df[col].apply(lambda v: np.nan if _is_blank(v) else v)
+        filled = cleaned.ffill().bfill()
+        if filled.isna().all() and col in dir_fallback:
+            filled = filled.fillna(dir_fallback[col])
+        df[col] = filled
+
+    return df
 
 
 def _relocate_dir_and_fix_csv(old_dir: str, new_dir: str) -> str:
@@ -1051,6 +1177,8 @@ def load_and_parse(req: LoadRequest):
 
         need_run = req.force_reparse or (not os.path.exists(csv_path) and not os.path.exists(no_csv_marker))
         if need_run:
+            if req.force_reparse:
+             _clean_old_parse_outputs(abs_log_dir)
             unzipped = _unzip_all(abs_log_dir)
             run_sh = os.path.join(abs_tool_dir, "run.sh")
             if os.path.exists(run_sh):
@@ -1091,6 +1219,8 @@ def load_and_parse(req: LoadRequest):
                         csv_path = os.path.join(abs_log_dir, "uto_precise_parking_all_logs_statistics.csv")
                         no_csv_marker = os.path.join(abs_log_dir, ".pp_parsed_no_csv")
             df = pd.read_csv(csv_path)
+            df = _deduplicate_tasks_df(df)
+            df = _fill_missing_pkg_meta(df, abs_log_dir)
             columns = [str(c) for c in df.columns]
             records = []
             for idx, row in df.iterrows():

@@ -800,6 +800,11 @@ def download_jira_file_sync(
         if auto_extract:
             _emit({"status": "extracting", "percent": 100, "message": f"正在解压并归档 {safe_fname}..."})
             extracted = _safe_extract_archive(archive_path, staging_dir)
+            if extracted and archive_path.is_file():
+                   try:
+                       archive_path.unlink()
+                   except OSError:
+                       pass
 
         # 按统一规则归档到 workspace/项目名称/车号/日期/问题单号
         hints = "\n".join([file_url, filename, title, vehicle])
@@ -831,7 +836,7 @@ def download_jira_file_sync(
             "vehicle": archived["vehicle"],
             "date": archived["date"],
             "jira_id": archived["jira_id"],
-            "archive_path": str(Path(archived["log_dir"]) / safe_fname),
+            "archive_path": "" if extracted else str(Path(archived["log_dir"]) / safe_fname),
             "filename": safe_fname,
             "size_bytes": size_bytes,
             "extracted": extracted,

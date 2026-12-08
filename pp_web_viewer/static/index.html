@@ -10,6 +10,7 @@
   <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; color: #1e293b; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
@@ -23,6 +24,12 @@
     .btn-secondary:hover { background: #334155; }
     .btn-success { background: #16a34a; }
     .btn-success:hover { background: #15803d; }
+    .btn-cyan { background: #0284c7; color: #fff; }
+    .btn-cyan:hover { background: #0369a1; }
+    .btn-amber { background: #d97706; color: #fff; }
+    .btn-amber:hover { background: #b45309; }
+    .btn-danger { background: #dc2626; color: #fff; }
+    .btn-danger:hover { background: #b91c1c; }
     .btn-sm { padding: 3px 8px; font-size: 12px; }
     .btn-outline { background: #fff; color: #334155; border: 1px solid #cbd5e1; }
     .btn-outline:hover { background: #f1f5f9; }
@@ -30,13 +37,12 @@
     .btn-outline.active-front { background: #2563eb; color: #fff; border-color: #2563eb; }
     .btn-outline.active-rear { background: #dc2626; color: #fff; border-color: #dc2626; }
     .btn-outline.active-mode { background: #0284c7; color: #fff; border-color: #0284c7; }
-    /* .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #cbd5e1; } */
     .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #cbd5e1; }
-    .issue-banner { flex: 1; min-width: 0; display: none; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 4px; background: #fffbeb; border: 1px solid #fcd34d; color: #78350f; font-size: 12px; overflow: hidden; }
-    .issue-banner.muted { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }
-    .issue-banner-tag { flex-shrink: 0; font-weight: 600; color: #1d4ed8; text-decoration: none; }
-    .issue-banner-tag:hover { text-decoration: underline; }
-    .issue-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .issue-banner { flex: 1; min-width: 0; display: none; align-items: center; gap: 8px; padding: 5px 14px; border-radius: 5px; background: #fef3c7; border: 1.5px solid #f59e0b; border-left: 5px solid #d97706; color: #7c2d12; font-size: 15px; line-height: 1.35; overflow: hidden; box-shadow: 0 1px 3px rgba(217, 119, 6, 0.15); }
+    .issue-banner.muted { background: #f1f5f9; border-color: #cbd5e1; border-left-color: #94a3b8; color: #64748b; box-shadow: none; }
+    .issue-banner-tag { flex-shrink: 0; font-size: 15px; font-weight: 700; color: #1d4ed8; background: #dbeafe; padding: 1px 8px; border-radius: 4px; text-decoration: none; }
+    .issue-banner-tag:hover { background: #bfdbfe; text-decoration: underline; }
+    .issue-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
     .main { flex: 1; display: flex; overflow: hidden; }
     .sidebar { width: 370px; min-width: 320px; background: #fff; border-right: 1px solid #cbd5e1; display: flex; flex-direction: column; }
     .sidebar.collapsed { display: none; }
@@ -61,9 +67,17 @@
     .meta-item span { color: #64748b; }
     .meta-item strong { color: #0f172a; }
     .upper-pane { flex: 1; min-height: 180px; display: flex; flex-direction: column; overflow: hidden; }
-    .tabs { display: flex; gap: 6px; border-bottom: 2px solid #cbd5e1; flex-shrink: 0; }
-    .tab { padding: 6px 14px; cursor: pointer; font-size: 13px; font-weight: 500; border-radius: 6px 6px 0 0; background: #e2e8f0; color: #475569; }
-    .tab.active { background: #2563eb; color: #fff; }
+    .tabs { display: flex; gap: 8px; border-bottom: 2px solid #cbd5e1; flex-shrink: 0; }
+    .tab { padding: 7px 16px; cursor: pointer; font-size: 13.5px; font-weight: 600; border-radius: 6px 6px 0 0; border: 1px solid transparent; border-bottom: none; transition: all 0.15s; }
+    #tab-curve { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+    #tab-curve:hover { background: #bfdbfe; }
+    #tab-curve.active { background: #2563eb; color: #fff; border-color: #2563eb; box-shadow: 0 -2px 6px rgba(37, 99, 235, 0.25); }
+    #tab-pcd { background: #ede9fe; color: #6d28d9; border-color: #c4b5fd; }
+    #tab-pcd:hover { background: #ddd6fe; }
+    #tab-pcd.active { background: #7c3aed; color: #fff; border-color: #7c3aed; box-shadow: 0 -2px 6px rgba(124, 58, 237, 0.25); }
+    #tab-rawlog { background: #ffedd5; color: #c2410c; border-color: #fdba74; }
+    #tab-rawlog:hover { background: #fed7aa; }
+    #tab-rawlog.active { background: #ea580c; color: #fff; border-color: #ea580c; box-shadow: 0 -2px 6px rgba(234, 88, 12, 0.25); }
     .panel { flex: 1; background: #fff; border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 6px 6px; overflow: hidden; display: none; flex-direction: column; min-height: 0; }
     .panel.active { display: flex; }
     .sub-toolbar { padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; flex-shrink: 0; }
@@ -83,7 +97,7 @@
     .pcd-measure-grid .v-hi { text-align: right; color: #facc15; font-weight: 600; }
     .pcd-measure-pt { font-size: 11px; color: #cbd5e1; margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
     .pcd-side { width: 295px; flex-shrink: 0; border-left: 1px solid #e2e8f0; display: flex; flex-direction: column; background: #fff; }
-    .pcd-side-head { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .pcd-side-head { padding: 7px 10px; border-bottom: 1px solid #e2e8f0; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; font-size: 12px; flex-shrink: 0; }
     .pcd-info { flex: 1; padding: 8px; overflow-y: auto; font-size: 12px; }
     .layer-card { border: 1px solid #e2e8f0; border-radius: 5px; padding: 8px; margin-bottom: 8px; }
     .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
@@ -140,8 +154,8 @@
     .dir-path-sub { color: #64748b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .modal-foot { padding: 10px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
   </style>
-<link rel="stylesheet" href="/static/ai_drawer.css" />  
-<link rel="stylesheet" href="/static/jira_modal.css" />
+  <link rel="stylesheet" href="/static/ai_drawer.css" />
+  <link rel="stylesheet" href="/static/jira_modal.css" />
 </head>
 <body>
   <header>
@@ -209,21 +223,21 @@
         <div class="panel active" id="panel-curve">
           <div class="sub-toolbar">
             <span id="curveInfo" style="color:#475569">请选择任务查看曲线</span>
-            <button class="btn btn-sm btn-secondary" onclick="toggleCurveYAuto(true)">自动缩放 Y 轴</button>
+            <!-- <button class="btn btn-sm btn-secondary" onclick="toggleCurveYAuto(true)">自动缩放 Y 轴</button> -->
             <button class="btn btn-sm btn-secondary" onclick="resetCurveZoom()">恢复原始缩放</button>
             <button class="btn btn-sm btn-secondary" onclick="setAllCurvesVisible(true)">全选曲线</button>
             <button class="btn btn-sm btn-secondary" onclick="setAllCurvesVisible(false)">全不选曲线</button>
-            <span style="color:#64748b">提示：双击右侧说明栏任意项可全不选，双击曲线区恢复原始缩放</span>
+            <!-- <span style="color:#64748b">提示：双击右侧说明栏任意项可全不选，双击曲线区恢复原始缩放</span> -->
           </div>
           <div id="curvePlot"></div>
         </div>
 
         <div class="panel" id="panel-pcd">
           <div class="sub-toolbar">
-            <button class="btn btn-sm" onclick="setCameraView('top')">俯视图 (XY)</button>
+            <button class="btn btn-sm btn-secondary" onclick="setCameraView('top')">俯视图 (XY)</button>
             <button class="btn btn-sm btn-secondary" onclick="setCameraView('side')">侧视图 (XZ)</button>
             <button class="btn btn-sm btn-secondary" onclick="setCameraView('front')">正视图 (YZ)</button>
-            <button class="btn btn-sm btn-secondary" onclick="setCameraView('iso')">3D 复位</button>
+            <!-- <button class="btn btn-sm btn-secondary" onclick="setCameraView('iso')">3D 复位</button> -->
             <button class="btn btn-sm btn-outline active-mode" id="btnToggleProj" onclick="toggleCameraProjection()">正交视角 (CC)</button>
             <span class="divider"></span>
             <button class="btn btn-sm btn-secondary" onclick="selectAllPcdLayers(true)">全选点云</button>
@@ -245,51 +259,13 @@
               <span class="color-dot" style="background:#ef4444"></span>仅后雷达
             </button>
             <span class="divider"></span>
-            <span style="font-weight:600;color:#334155">着色:</span>
-            <button class="btn btn-sm btn-outline active-mode" id="btnColorRadar" onclick="setPcdColorMode('radar')">蓝前 / 红后</button>
-            <button class="btn btn-sm btn-outline" id="btnColorRole" onclick="setPcdColorMode('role')">按图层色</button>
-            <span class="divider"></span>
-            <span style="font-weight:600;color:#334155">区分依据:</span>
-            <select id="radarModeSelect" onchange="onRadarModeUiChange()">
-              <option value="auto">自动识别 (curvature=1/2)</option>
-              <option value="field">按PCD字段</option>
-              <option value="axis">按坐标轴</option>
-            </select>
-            <span id="radarFieldInputs" style="display:none;gap:4px;align-items:center">
-              <select id="radarFieldSelect"></select>
-              前值:<input type="text" id="radarFrontVals" style="width:52px" placeholder="如 1" />
-              后值:<input type="text" id="radarRearVals" style="width:52px" placeholder="如 2" />
-            </span>
-            <span id="radarAxisInputs" style="display:none;gap:4px;align-items:center">
-              <select id="radarSplitAxis">
-                <option value="x">X轴</option>
-                <option value="y">Y轴</option>
-                <option value="z">Z轴</option>
-              </select>
-              分界值:<input type="number" id="radarSplitVal" step="0.5" value="0" style="width:62px" />
-            </span>
-            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
-              <input type="checkbox" id="swapRadarCheck" onchange="reloadCurrentPcds()" /> 前后互换
-            </label>
-            <button class="btn btn-sm" onclick="reloadCurrentPcds()">应用</button>
-            <span class="divider"></span>
             <button class="btn btn-sm btn-outline" id="btnMeasureMode" onclick="toggleMeasureMode()">两点测距</button>
             <button class="btn btn-sm btn-outline" id="btnClearMeasure" style="display:none" onclick="clearPcdMeasurement()">清除测距</button>
-          </div>
-          <div class="sub-toolbar" style="background:#fffbeb;border-bottom-color:#fde68a">
-            <span style="font-weight:600;color:#92400e">after_disable 补偿:</span>
             <button class="btn btn-sm" id="btnToggleComp" onclick="toggleAfterDisableComp()">加载补偿</button>
-            <label>x(cm): <input type="number" id="compXInput" step="0.001" value="0" style="width:78px" oninput="onCompParamChanged()" /></label>
-            <label>yaw(°): <input type="number" id="compYawInput" step="0.01" value="0" style="width:74px" oninput="onCompParamChanged()" /></label>
-            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
-              <input type="checkbox" id="compInvertX" onchange="onCompParamChanged()" /> X取反
-            </label>
-            <label style="cursor:pointer;display:flex;align-items:center;gap:3px">
-              <input type="checkbox" id="compInvertYaw" onchange="onCompParamChanged()" /> Yaw取反
-            </label>
-            <button class="btn btn-sm btn-outline" onclick="restoreExtractedComp()">重置为日志值</button>
-            <span id="compStatusText" style="color:#78350f">等待提取 disable_flag=1 时刻参数...</span>
           </div>
+          <!-- <div class="sub-toolbar" style="background:#fffbeb;border-bottom-color:#fde68a">
+            <span style="font-weight:600;color:#92400e">after_disable 补偿:</span>
+          </div> -->
           <div class="pcd-body">
             <div id="pcdCanvasWrap">
               <div class="pcd-measure-overlay" id="pcdMeasureOverlay" style="display:none"></div>
@@ -302,10 +278,6 @@
             <div class="pcd-side">
               <div class="pcd-side-head">
                 <strong id="pcdLayerCount">已加载图层 (0)</strong>
-                <div style="display:flex;gap:4px">
-                  <button class="btn btn-sm btn-outline" onclick="selectAllPcdLayers(true)">全选</button>
-                  <button class="btn btn-sm btn-outline" onclick="selectAllPcdLayers(false)">全不选</button>
-                </div>
               </div>
               <div class="pcd-info" id="pcdInfo">等待加载点云...</div>
             </div>
@@ -337,13 +309,8 @@
         <div class="csv-header">
           <div class="csv-header-left">
             <strong>完整 CSV 统计表</strong>
-            <span id="csvBadge" class="badge badge-muted">未加载</span>
-            <input type="text" id="csvSearch" placeholder="表内独立筛选（任意列）..." style="padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;font-size:12px;width:210px" oninput="filterCsvTable()" />
           </div>
           <div class="csv-header-right">
-            <button class="btn btn-sm btn-secondary" onclick="scrollCsvToCurrent()">定位当前行</button>
-            <button class="btn btn-sm btn-secondary" onclick="setCsvDockHeight(240)">默认分屏</button>
-            <button class="btn btn-sm btn-secondary" onclick="setCsvDockHeight(480)">放大查看</button>
             <button class="btn btn-sm btn-secondary" onclick="toggleCsvCollapse()">收起 / 展开</button>
           </div>
         </div>
@@ -374,7 +341,7 @@
         <button class="btn btn-sm btn-secondary" onclick="browseDir(document.getElementById('browsePathInput').value)">跳转</button>
       </div>
       <div class="modal-body">
-         <div id="recentParsedWrap" style="display:none">
+        <div id="recentParsedWrap" style="display:none">
           <div class="modal-section-title" style="flex-wrap:wrap;gap:6px">
             <div style="display:flex;align-items:center;gap:8px">
               <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#0f172a">
@@ -438,11 +405,11 @@
     scrollTimer: null,
     suppressScroll: false,
     initedEvents: false,
-  };  
+  };
   let folderState = { currentPath: "", parentPath: null, workspaceDir: "", homeDir: "" };
 
   const LOG_ROW_H = 18;
-  const LOG_MAX_SPACER_H = 10000000; // 兼容 Chrome/Firefox 最大高度，支持数百万行全文流畅滚动
+  const LOG_MAX_SPACER_H = 10000000;
   const LOG_SLICE_COUNT = 400;
 
   const toolInput = document.getElementById("toolDir");
@@ -450,12 +417,10 @@
   toolInput.value = localStorage.getItem("pp_tool_dir") || "/home/uto/analysis_tool/src/read_log_tool";
   logInput.value = localStorage.getItem("pp_log_dir") || "";
 
-  // 在「工具目录」输入框修改时实时自动保留
   toolInput.addEventListener("input", () => {
     localStorage.setItem("pp_tool_dir", toolInput.value.trim());
   });
 
-  // 修改完成（回车或失焦）后校验路径是否存在
   toolInput.addEventListener("change", async () => {
     const val = toolInput.value.trim();
     localStorage.setItem("pp_tool_dir", val);
@@ -472,7 +437,6 @@
     } catch {}
   });
 
-  // 页面启动时检测已保留目录或默认目录
   (async function initToolDirConfig() {
     try {
       const saved = (localStorage.getItem("pp_tool_dir") || "").trim();
@@ -487,7 +451,10 @@
     } catch {}
   })();
 
-  function setStatus(msg) { document.getElementById("statusText").textContent = msg; }
+  function setStatus(msg) {
+    const el = document.getElementById("statusText");
+    if (el) el.textContent = msg;
+  }
 
   async function safeFetchJson(url, options) {
     const resp = await fetch(url, options);
@@ -516,7 +483,6 @@
     let list = getRecentDirs();
     list = [dirPath, ...list.filter(p => p !== dirPath)].slice(0, 12);
     localStorage.setItem("pp_recent_dirs", JSON.stringify(list));
-    // 若重新打开了之前被隐藏的工作区目录，自动恢复其快捷显示
     const hidden = getHiddenWsDirs().filter(p => p !== dirPath);
     setHiddenWsDirs(hidden);
   }
@@ -560,7 +526,6 @@
       : ` <span class="badge badge-muted">未解析</span>`;
     document.getElementById("btnParentDir").disabled = !data.parent_path;
 
-   // 校验历史目录是否存在并渲染快捷访问列表
     folderState.workspaceParsed = data.workspace_parsed || [];
     const recentPaths = getRecentDirs();
     let existsMap = {};
@@ -786,7 +751,6 @@
     const input = document.getElementById("fileUpload");
     if (!input.files.length) return;
 
-    // 若文件名中自带 HH-xxxxxx 则自动预填到输入框
     let autoJira = "";
     for (const f of input.files) {
       const m = String(f.name || "").match(/(?:^|[^A-Za-z0-9])(HH-\d{4,10})(?!\d)/i);
@@ -863,7 +827,6 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ log_dir: logDir, jira_id: jiraId }),
       });
-      // 防止切换目录后旧请求回写覆盖当前目录
       if (currentLogDir !== logDir) return;
       renderIssueBanner(jiraId, meta.title || "", false);
     } catch {
@@ -898,18 +861,22 @@
       currentTask = null;
       saveRecentDir(data.log_dir);
       applyModeVisibility(data.has_csv !== false);
+
       const summaryEl = document.getElementById("summaryStats");
       if (data.has_csv !== false) {
-        summaryEl.textContent = `共 ${allTasks.length} 条任务`;
-        summaryEl.title = `CSV: ${data.csv_path}`;
-        setStatus("加载成功：点击任务查看曲线与点云");
+        if (summaryEl) {
+          summaryEl.textContent = `共 ${allTasks.length} 条任务`;
+          summaryEl.title = `CSV: ${data.csv_path}`;
+        }
+        setStatus("加载成功！");
       } else {
-        summaryEl.textContent = `无CSV模式 | ${allTasks.length} 条 | ${data.pcd_count ?? 0} 个PCD`;
-        summaryEl.title = data.log_dir;
+        if (summaryEl) {
+          summaryEl.textContent = `无CSV模式 | ${allTasks.length} 条 | ${data.pcd_count ?? 0} 个PCD`;
+          summaryEl.title = data.log_dir;
+        }
         setStatus("当前日志未生成统计 CSV，已切换为原文日志 + PCD 模式");
       }
 
-      // 常驻显示当前目录对应的问题单描述（切换任务次数不受影响）
       const initTitle = (data.jira_title || "").trim();
       if (initTitle) {
         renderIssueBanner(currentJiraId, initTitle, false);
@@ -922,16 +889,12 @@
 
       renderTable();
       renderFullCsvOnce();
-      // ============================
-
     } catch (e) {
       setStatus("加载失败: " + e.message);
       alert(e.message);
     }
   }
 
-
-  
   // ==================== 常驻完整 CSV 表格模块 ====================
   function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -945,14 +908,14 @@
     if (!currentHasCsv) {
       thead.innerHTML = "";
       tbody.innerHTML = `<tr><td style="padding:14px;color:#64748b">当前日志未生成统计 CSV 文件（uto_precise_parking_all_logs_statistics.csv）</td></tr>`;
-      badge.textContent = "无 CSV";
+      if (badge) badge.textContent = "无 CSV";
       return;
     }
 
     if (!allTasks.length || !allCsvColumns.length) {
       thead.innerHTML = "";
       tbody.innerHTML = `<tr><td style="padding:14px;color:#64748b">CSV 为空</td></tr>`;
-      badge.textContent = "0 行";
+      if (badge) badge.textContent = "0 行";
       return;
     }
 
@@ -979,12 +942,13 @@
     }
     tbody.innerHTML = "";
     tbody.appendChild(frag);
-    badge.textContent = `${allTasks.length} 行 × ${orderedCols.length} 列`;
+    if (badge) badge.textContent = `${allTasks.length} 行 × ${orderedCols.length} 列`;
     filterCsvTable();
   }
 
   function filterCsvTable() {
-    const kw = document.getElementById("csvSearch").value.trim().toLowerCase();
+    const searchEl = document.getElementById("csvSearch");
+    const kw = searchEl ? searchEl.value.trim().toLowerCase() : "";
     const rows = document.querySelectorAll("#csvTbody tr.csv-row");
     let shown = 0;
     rows.forEach(tr => {
@@ -992,8 +956,9 @@
       tr.style.display = match ? "" : "none";
       if (match) shown++;
     });
-    if (allTasks.length) {
-      document.getElementById("csvBadge").textContent = kw
+    const badge = document.getElementById("csvBadge");
+    if (badge && allTasks.length) {
+      badge.textContent = kw
         ? `筛选 ${shown} / ${allTasks.length} 行 × ${allCsvColumns.length} 列`
         : `${allTasks.length} 行 × ${allCsvColumns.length} 列`;
     }
@@ -1027,7 +992,9 @@
   function resizeActiveViews() {
     setTimeout(() => {
       const plotDiv = document.getElementById("curvePlot");
-      if (currentTab === "curve" && plotDiv && plotDiv.data) Plotly.Plots.resize(plotDiv);
+      if (currentTab === "curve" && plotDiv && plotDiv.data && typeof Plotly !== "undefined") {
+        Plotly.Plots.resize(plotDiv);
+      }
       if (currentTab === "pcd") resizeThree();
     }, 30);
   }
@@ -1123,7 +1090,7 @@
     }
   }
 
-function selectTask(task) {
+  function selectTask(task) {
     currentTask = task;
     renderTable();
     if (currentHasCsv) {
@@ -1131,36 +1098,28 @@ function selectTask(task) {
     }
 
     const fields = [
-      ["次数 (task_seq)", task.task_seq],
       ["项目名称 (project_name)", task.project_name],
-      ["日期/开始", task.task_begin_time],
-      ["结束时间", task.task_end_time],
-      ["车号 (license_plate)", task.license_plate],
-      ["车道 (lane_id)", task.lane_id],
       ["箱型 (container_type)", task.container_type],
       ["设备/作业", `${task.target_device_id || "-"} / ${task.work_status || "-"}`],
       ["正倒/方向", `rev=${task.is_reverse ?? "-"} / dir=${task.driving_direction ?? "-"}`],
-      ["Reset 原因", task.reset_reason],
-      ["afterDisable 引导距离", task.guide_dist_afterDisable],
-      ["afterDisable match_x", task.match_x_afterDisable],
-      ["结果判定", task.Precise_Parking_Results || "NULL"],
+      // ["次数 (task_seq)", task.task_seq],
+      // ["日期/开始", task.task_begin_time],
+      // ["结束时间", task.task_end_time],
+      // ["车号 (license_plate)", task.license_plate],
+      // ["车道 (lane_id)", task.lane_id],
+      // ["Reset 原因", task.reset_reason],
+      // ["afterDisable 引导距离", task.guide_dist_afterDisable],
+      // ["afterDisable match_x", task.match_x_afterDisable],
     ];
-    const jiraText = currentJiraId || "未说明";
-    const jiraHtml = /^HH-\d+$/i.test(jiraText)
-      ? `<a href="https://ad.saicmaxus.com/dhomeJira/detail/?jiraId=${encodeURIComponent(jiraText)}" target="_blank" style="color:#2563eb;text-decoration:none" title="点击打开原问题单">${escapeHtml(jiraText)}</a>`
-      : escapeHtml(jiraText);
-
-    document.getElementById("metaCard").innerHTML =
-      fields
-        .map(([k, v]) => `<div class="meta-item"><span>${k}: </span><strong>${escapeHtml(v ?? "-")}</strong></div>`)
-        .join("") +
-      `<div class="meta-item"><span>JIRA单号: </span><strong>${jiraHtml}</strong></div>`;
+    document.getElementById("metaCard").innerHTML = fields
+      .map(([k, v]) => `<div class="meta-item"><span>${k}: </span><strong>${escapeHtml(v ?? "-")}</strong></div>`)
+      .join("");
 
     if (currentHasCsv) {
       loadCurve(task);
     } else {
       const plotDiv = document.getElementById("curvePlot");
-      Plotly.purge(plotDiv);
+      if (typeof Plotly !== "undefined") Plotly.purge(plotDiv);
       plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>当前日志未生成统计 CSV，暂无精停曲线数据</p>";
       document.getElementById("curveInfo").textContent = "无曲线数据（当前为无 CSV 模式）";
     }
@@ -1193,7 +1152,6 @@ function selectTask(task) {
 
   function applyModeVisibility(hasCsv) {
     currentHasCsv = !!hasCsv;
-    // 无论是否存在 CSV，均保留「1. 精停曲线」Tab 与底部完整 CSV 窗口
     document.getElementById("tab-curve").style.display = "";
     document.getElementById("csvResizer").style.display = "";
     document.getElementById("csvDock").style.display = "";
@@ -1201,7 +1159,7 @@ function selectTask(task) {
     if (!currentHasCsv) {
       const plotDiv = document.getElementById("curvePlot");
       if (plotDiv) {
-        Plotly.purge(plotDiv);
+        if (typeof Plotly !== "undefined") Plotly.purge(plotDiv);
         plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>当前日志未生成统计 CSV，暂无精停曲线数据</p>";
       }
       document.getElementById("curveInfo").textContent = "无曲线数据（当前为无 CSV 模式）";
@@ -1214,6 +1172,11 @@ function selectTask(task) {
   async function loadCurve(task) {
     const plotDiv = document.getElementById("curvePlot");
     const infoEl = document.getElementById("curveInfo");
+    if (typeof Plotly === "undefined") {
+      plotDiv.innerHTML = "<p style='padding:18px;color:#dc2626'>曲线组件 Plotly 未加载成功，请检查 /static/vendor/plotly-2.32.0.min.js</p>";
+      infoEl.textContent = "Plotly 未加载";
+      return;
+    }
     Plotly.purge(plotDiv);
     plotDiv.innerHTML = "<p style='padding:18px;color:#64748b'>正在加载曲线...</p>";
     infoEl.textContent = `加载第 #${task.task_seq} 次精停曲线中...`;
@@ -1245,7 +1208,7 @@ function selectTask(task) {
         return false;
       });
 
-      infoEl.textContent = `已加载 ${data.figure.data.length} 条曲线 | 数据目录: ${data.task_dir}`;
+//      infoEl.textContent = `已加载 ${data.figure.data.length} 条曲线 | 数据目录: ${data.task_dir}`;
     } catch (e) {
       plotDiv.innerHTML = `<p style="padding:18px;color:#dc2626">曲线加载失败: ${escapeHtml(e.message)}</p>`;
       infoEl.textContent = "曲线加载失败";
@@ -1254,13 +1217,13 @@ function selectTask(task) {
 
   function setAllCurvesVisible(visible) {
     const plotDiv = document.getElementById("curvePlot");
-    if (!plotDiv || !plotDiv.data) return;
+    if (!plotDiv || !plotDiv.data || typeof Plotly === "undefined") return;
     Plotly.restyle(plotDiv, { visible: visible ? true : "legendonly" });
   }
 
   function resetCurveZoom() {
     const plotDiv = document.getElementById("curvePlot");
-    if (!plotDiv || !plotDiv.data) return;
+    if (!plotDiv || !plotDiv.data || typeof Plotly === "undefined") return;
     const upd = { "xaxis.autorange": true };
     if (lastCurveLayout && lastCurveLayout.yaxis && Array.isArray(lastCurveLayout.yaxis.range)) {
       upd["yaxis.autorange"] = false;
@@ -1279,7 +1242,7 @@ function selectTask(task) {
 
   function toggleCurveYAuto(auto) {
     const plotDiv = document.getElementById("curvePlot");
-    if (!plotDiv || !plotDiv.data) return;
+    if (!plotDiv || !plotDiv.data || typeof Plotly === "undefined") return;
     if (auto) {
       Plotly.relayout(plotDiv, { "yaxis.autorange": true, "yaxis2.autorange": true });
     } else {
@@ -1287,9 +1250,9 @@ function selectTask(task) {
     }
   }
 
-  // ==================== Three.js 3D 点云模块（完整修复版） ====================
+  // ==================== Three.js 3D 点云模块 ====================
   let scene, camera, orthoCamera, perspCamera, renderer, controls, pcdGroup, measureGroup;
-  let cameraProjection = "ortho"; // 默认正交投影，与 CloudCompare 一致
+  let cameraProjection = "ortho";
   const ORTHO_BASE_HALF_H = 15;
   let pcdObjects = [];
   let pcdRadarFilter = "all";
@@ -1322,7 +1285,6 @@ function selectTask(task) {
     scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b1120);
 
-    // 默认正交相机（无近大远小畸变，与 CloudCompare 一致）
     orthoCamera = new THREE.OrthographicCamera(
       -ORTHO_BASE_HALF_H * aspect,
        ORTHO_BASE_HALF_H * aspect,
@@ -1334,7 +1296,6 @@ function selectTask(task) {
     orthoCamera.up.set(0, 0, 1);
     orthoCamera.position.set(0, -0.001, 80);
 
-    // 备用透视相机（可一键切换）
     perspCamera = new THREE.PerspectiveCamera(55, aspect, 0.05, 1000);
     perspCamera.up.set(0, 0, 1);
     perspCamera.position.set(12, -12, 12);
@@ -1486,10 +1447,15 @@ function selectTask(task) {
   }
 
   function getActiveCompValues() {
-    const rawX = parseFloat(document.getElementById("compXInput").value);
-    const rawYaw = parseFloat(document.getElementById("compYawInput").value);
-    const invX = document.getElementById("compInvertX").checked ? -1 : 1;
-    const invYaw = document.getElementById("compInvertYaw").checked ? 1 : -1; // 默认按 -yaw 反向拉回模板
+    const xEl = document.getElementById("compXInput");
+    const yawEl = document.getElementById("compYawInput");
+    const invXEl = document.getElementById("compInvertX");
+    const invYawEl = document.getElementById("compInvertYaw");
+
+    const rawX = xEl ? parseFloat(xEl.value) : (extractedComp && extractedComp.found ? Number(extractedComp.x) : 0);
+    const rawYaw = yawEl ? parseFloat(yawEl.value) : (extractedComp && extractedComp.found ? Number(extractedComp.yaw) : 0);
+    const invX = invXEl && invXEl.checked ? -1 : 1;
+    const invYaw = invYawEl && invYawEl.checked ? 1 : -1;
     const xCm = (Number.isFinite(rawX) ? rawX : 0) * invX;
     return {
       xCm: xCm,
@@ -1542,10 +1508,14 @@ function selectTask(task) {
 
   function restoreExtractedComp() {
     if (extractedComp && extractedComp.found) {
-      document.getElementById("compXInput").value = extractedComp.x;
-      document.getElementById("compYawInput").value = extractedComp.yaw;
-      document.getElementById("compInvertX").checked = false;
-      document.getElementById("compInvertYaw").checked = false;
+      const xEl = document.getElementById("compXInput");
+      const yawEl = document.getElementById("compYawInput");
+      const invXEl = document.getElementById("compInvertX");
+      const invYawEl = document.getElementById("compInvertYaw");
+      if (xEl) xEl.value = extractedComp.x;
+      if (yawEl) yawEl.value = extractedComp.yaw;
+      if (invXEl) invXEl.checked = false;
+      if (invYawEl) invYawEl.checked = false;
       if (afterDisableCompEnabled) {
         applyAfterDisableTransform();
         renderPcdInfoPanel(lastPcdDirs);
@@ -1584,39 +1554,55 @@ function selectTask(task) {
 
   function setRadarFilter(mode) {
     pcdRadarFilter = mode;
-    document.getElementById("btnFilterAll").className = "btn btn-sm btn-outline" + (mode === "all" ? " active-all" : "");
-    document.getElementById("btnFilterFront").className = "btn btn-sm btn-outline" + (mode === "front" ? " active-front" : "");
-    document.getElementById("btnFilterRear").className = "btn btn-sm btn-outline" + (mode === "rear" ? " active-rear" : "");
+    const bAll = document.getElementById("btnFilterAll");
+    const bFront = document.getElementById("btnFilterFront");
+    const bRear = document.getElementById("btnFilterRear");
+    if (bAll) bAll.className = "btn btn-sm btn-outline" + (mode === "all" ? " active-all" : "");
+    if (bFront) bFront.className = "btn btn-sm btn-outline" + (mode === "front" ? " active-front" : "");
+    if (bRear) bRear.className = "btn btn-sm btn-outline" + (mode === "rear" ? " active-rear" : "");
     applyPcdDisplayState();
   }
 
   function setPcdColorMode(mode) {
     pcdColorMode = mode;
-    document.getElementById("btnColorRadar").className = "btn btn-sm btn-outline" + (mode === "radar" ? " active-mode" : "");
-    document.getElementById("btnColorRole").className = "btn btn-sm btn-outline" + (mode === "role" ? " active-mode" : "");
+    const bRadar = document.getElementById("btnColorRadar");
+    const bRole = document.getElementById("btnColorRole");
+    if (bRadar) bRadar.className = "btn btn-sm btn-outline" + (mode === "radar" ? " active-mode" : "");
+    if (bRole) bRole.className = "btn btn-sm btn-outline" + (mode === "role" ? " active-mode" : "");
     applyPcdDisplayState();
   }
 
   function onRadarModeUiChange() {
-    const mode = document.getElementById("radarModeSelect").value;
-    document.getElementById("radarFieldInputs").style.display = mode === "field" ? "inline-flex" : "none";
-    document.getElementById("radarAxisInputs").style.display = mode === "axis" ? "inline-flex" : "none";
+    const modeEl = document.getElementById("radarModeSelect");
+    const fieldWrap = document.getElementById("radarFieldInputs");
+    const axisWrap = document.getElementById("radarAxisInputs");
+    if (!modeEl) return;
+    if (fieldWrap) fieldWrap.style.display = modeEl.value === "field" ? "inline-flex" : "none";
+    if (axisWrap) axisWrap.style.display = modeEl.value === "axis" ? "inline-flex" : "none";
   }
 
   function getRadarQueryParams() {
+    const modeEl = document.getElementById("radarModeSelect");
+    const fieldEl = document.getElementById("radarFieldSelect");
+    const frontEl = document.getElementById("radarFrontVals");
+    const rearEl = document.getElementById("radarRearVals");
+    const axisEl = document.getElementById("radarSplitAxis");
+    const valEl = document.getElementById("radarSplitVal");
+    const swapEl = document.getElementById("swapRadarCheck");
     return {
-      radar_mode: document.getElementById("radarModeSelect").value,
-      radar_field: document.getElementById("radarFieldSelect").value || "",
-      front_values: document.getElementById("radarFrontVals").value.trim(),
-      rear_values: document.getElementById("radarRearVals").value.trim(),
-      split_axis: document.getElementById("radarSplitAxis").value,
-      split_val: document.getElementById("radarSplitVal").value || "0",
-      swap_radar: document.getElementById("swapRadarCheck").checked ? "true" : "false",
+      radar_mode: modeEl ? modeEl.value : "auto",
+      radar_field: fieldEl ? (fieldEl.value || "") : "",
+      front_values: frontEl ? frontEl.value.trim() : "",
+      rear_values: rearEl ? rearEl.value.trim() : "",
+      split_axis: axisEl ? axisEl.value : "x",
+      split_val: valEl ? (valEl.value || "0") : "0",
+      swap_radar: swapEl && swapEl.checked ? "true" : "false",
     };
   }
 
   function populateAvailablePcdFields() {
     const sel = document.getElementById("radarFieldSelect");
+    if (!sel) return;
     const prev = sel.value;
     const fieldMap = new Map();
     for (const o of pcdObjects) {
@@ -1641,8 +1627,10 @@ function selectTask(task) {
 
   function renderPcdInfoPanel(pcdDirs) {
     lastPcdDirs = pcdDirs || lastPcdDirs;
-    document.getElementById("pcdLayerCount").textContent = `已加载图层 (${pcdObjects.length})`;
+    const countEl = document.getElementById("pcdLayerCount");
+    if (countEl) countEl.textContent = `已加载图层 (${pcdObjects.length})`;
     const info = document.getElementById("pcdInfo");
+    if (!info) return;
     if (!pcdObjects.length) {
       info.innerHTML = `<p style="color:#dc2626">未自动匹配到该次数的 PCD 文件。</p>
         <p style="margin-top:6px;color:#64748b">已扫描含 PCD 的目录: ${lastPcdDirs.length ? lastPcdDirs.join("<br/>") : "整个日志包内未发现任何 .pcd 文件"}</p>
@@ -1651,7 +1639,6 @@ function selectTask(task) {
     }
     info.innerHTML = pcdObjects.map((o, idx) => {
       const l = o.layer;
-      const fieldsText = (l.fields || []).join(", ");
       return `
         <div class="layer-card">
           <label style="cursor:pointer;font-weight:600;display:block;margin-bottom:4px">
@@ -1662,18 +1649,6 @@ function selectTask(task) {
               : ""}
           </label>
           <div style="word-break:break-all;color:#334155;font-size:11.5px">${escapeHtml(l.filename)}</div>
-          <div style="margin-top:5px">
-            <span class="radar-pill pill-front">前(蓝): ${l.front_count ?? 0}</span>
-            <span class="radar-pill pill-rear">后(红): ${l.rear_count ?? 0}</span>
-            ${(l.other_count || 0) > 0 ? `<span class="radar-pill pill-other">其他: ${l.other_count}</span>` : ""}
-          </div>
-          <div style="color:#64748b;margin-top:4px;font-size:11px;line-height:1.45">
-            来源: ${escapeHtml(l.source || "手动加载")} (${escapeHtml(l.dir || "-")})<br/>
-            总点数: ${l.point_count} | 格式: ${escapeHtml(l.format || "-")}<br/>
-            依据: ${escapeHtml(l.radar_rule || "-")}<br/>
-            字段: ${escapeHtml(fieldsText || "-")}<br/>
-            质心: (${(l.centroid || []).join(", ")})
-          </div>
         </div>
       `;
     }).join("");
@@ -1768,7 +1743,7 @@ function selectTask(task) {
     }
   }
 
-  // ==================== 两点选点测距模块（类似 CloudCompare） ====================
+  // ==================== 两点选点测距模块 ====================
   function toggleMeasureMode(forceState) {
     pcdMeasureMode = typeof forceState === "boolean" ? forceState : !pcdMeasureMode;
     const btn = document.getElementById("btnMeasureMode");
@@ -2036,7 +2011,12 @@ function selectTask(task) {
       }
       updateCompUiState();
       document.getElementById("pcdInfo").innerHTML = "正在检索并解析 PCD...";
-      document.getElementById("compStatusText").textContent = "正在检索 disable_flag=1 时刻的 x / yaw...";
+      const compBtn = document.getElementById("btnToggleComp");
+      const compStatusEl = document.getElementById("compStatusText");
+      const compXEl = document.getElementById("compXInput");
+      const compYawEl = document.getElementById("compYawInput");
+      if (compStatusEl) compStatusEl.textContent = "正在检索 disable_flag=1 时刻的 x / yaw...";
+      if (compBtn) compBtn.title = "正在检索 disable_flag=1 参数...";
 
       const params = new URLSearchParams({
         log_dir: currentLogDir,
@@ -2055,18 +2035,20 @@ function selectTask(task) {
 
       if (extractedComp && extractedComp.found) {
         if (!keepCamera) {
-          document.getElementById("compXInput").value = extractedComp.x;
-          document.getElementById("compYawInput").value = extractedComp.yaw;
+          if (compXEl) compXEl.value = extractedComp.x;
+          if (compYawEl) compYawEl.value = extractedComp.yaw;
         }
-        document.getElementById("compStatusText").textContent =
-          `已匹配首次 disable_flag=1 时刻: ${extractedComp.curr_date || "-"} (行 ${extractedComp.disable_line})`;
+        const msg = `已匹配首次 disable_flag=1 (${extractedComp.curr_date || "-"}, 行 ${extractedComp.disable_line}) | x=${extractedComp.x}cm, yaw=${extractedComp.yaw}°`;
+        if (compStatusEl) compStatusEl.textContent = msg;
+        if (compBtn) compBtn.title = msg;
       } else {
         if (!keepCamera) {
-          document.getElementById("compXInput").value = 0;
-          document.getElementById("compYawInput").value = 0;
+          if (compXEl) compXEl.value = 0;
+          if (compYawEl) compYawEl.value = 0;
         }
-        document.getElementById("compStatusText").textContent =
-          (extractedComp && extractedComp.reason) ? extractedComp.reason : "未检测到 disable_flag=1";
+        const msg = (extractedComp && extractedComp.reason) ? extractedComp.reason : "未检测到 disable_flag=1";
+        if (compStatusEl) compStatusEl.textContent = msg;
+        if (compBtn) compBtn.title = msg;
       }
 
       const sel = document.getElementById("extraPcdSelect");
@@ -2136,7 +2118,6 @@ function selectTask(task) {
       ensureRawLogSliceForTopLine(newTop, metrics, false);
     });
 
-    // 当文件超百万行启用比例映射时，接管纵向滚轮保持每次平滑滚动 4 行
     vp.addEventListener("wheel", (e) => {
       if (rawLogState.totalLines <= 0 || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
       const metrics = getRawLogMetrics();
@@ -2213,7 +2194,6 @@ function selectTask(task) {
     const m = getRawLogMetrics();
     const spacer = document.getElementById("logSpacer");
     spacer.style.height = m.spacerH + "px";
-    // 让目标行显示在视口上 1/3 处，方便看清上下上下文
     const topLine = Math.max(1, Math.min(m.maxFirstLine, targetLine - Math.floor(m.visibleRows / 3)));
     setRawLogTopLine(topLine, m, true);
   }
@@ -2296,8 +2276,8 @@ function selectTask(task) {
       rawLogState.cacheEnd = data.end_line || 0;
       rawLogState.lines = data.lines || [];
 
-      document.getElementById("logPathLabel").textContent =
-        `${data.log_path} (共 ${rawLogState.totalLines.toLocaleString()} 行 | 起始行 ${rawLogState.anchor})`;
+      //document.getElementById("logPathLabel").textContent =
+        //`${data.log_path} (共 ${rawLogState.totalLines.toLocaleString()} 行 | 起始行 ${rawLogState.anchor})`;
 
       const m = getRawLogMetrics();
       document.getElementById("logSpacer").style.height = m.spacerH + "px";
@@ -2351,7 +2331,6 @@ function selectTask(task) {
   }
 
   function onLogKeywordInput() {
-    // 实时高亮可见行中的关键词，但绝不过滤或隐藏任何非匹配行
     rawLogState.matchLine = 0;
     const kw = document.getElementById("logKeyword").value.trim();
     if (!kw) {
