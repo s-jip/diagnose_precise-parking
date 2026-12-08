@@ -264,7 +264,7 @@
               <span class="color-dot" style="background:#ef4444"></span>仅后雷达
             </button>
             <span class="divider"></span>
-            <button class="btn btn-sm btn-outline" id="btnMeasureMode" onclick="toggleMeasureMode()">两点测距</button>
+            <button class="btn btn-sm" id="btnMeasureMode" onclick="toggleMeasureMode()">两点测距</button>
             <button class="btn btn-sm btn-outline" id="btnClearMeasure" style="display:none" onclick="clearPcdMeasurement()">清除测距</button>
             <button class="btn btn-sm" id="btnToggleComp" onclick="toggleAfterDisableComp()">加载补偿</button>
           </div>
@@ -1759,12 +1759,13 @@
     const btn = document.getElementById("btnMeasureMode");
     const wrap = document.getElementById("pcdCanvasWrap");
     if (btn) {
-      btn.className = "btn btn-sm btn-outline" + (pcdMeasureMode ? " active-mode" : "");
+      btn.className = pcdMeasureMode ? "btn btn-sm btn-success" : "btn btn-sm";
       btn.textContent = pcdMeasureMode ? "测距中 (点选2点)" : "两点测距";
     }
     if (wrap) wrap.classList.toggle("measuring", pcdMeasureMode);
     refreshMeasurementDisplay();
   }
+
 
   function clearMeasureVisuals() {
     if (!measureGroup) return;

@@ -4,7 +4,7 @@ import base64
 import os
 import re
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
@@ -576,13 +576,15 @@ def find_pcd_files_for_task(
             matched_files = cands[:6]
             break
 
+    # 模板兜底：1) 先按任务开始时间的精确 HH_MM 匹配；2) 未命中再放宽至前后 2 分钟（自动处理跨小时/跨日）
     if not any(m.get("role") == "template" for m in matched_files) and task_begin_time:
-        hh = mm = ymd = ""
+        base_dt = None
+        has_date = False
         begin_sec = None
+
         if target_dt is not None:
-            ymd = target_dt.strftime("%Y%m%d")
-            hh = f"{target_dt.hour:02d}"
-            mm = f"{target_dt.minute:02d}"
+            base_dt = target_dt
+            has_date = True
             begin_sec = target_dt.second
         else:
             m_t = re.search(
@@ -590,14 +592,34 @@ def find_pcd_files_for_task(
                 str(task_begin_time).strip(),
             )
             if m_t:
-                ymd = f"{m_t.group(1)}{m_t.group(2)}{m_t.group(3)}" if m_t.group(1) else ""
-                hh = m_t.group(4).zfill(2)
-                mm = m_t.group(5).zfill(2)
                 begin_sec = int(m_t.group(6)) if m_t.group(6) is not None else None
+                try:
+                    if m_t.group(1):
+                        base_dt = datetime(
+                            int(m_t.group(1)), int(m_t.group(2)), int(m_t.group(3)),
+                            int(m_t.group(4)), int(m_t.group(5)), begin_sec or 0,
+                        )
+                        has_date = True
+                    else:
+                        base_dt = datetime(
+                            2000, 1, 1,
+                            int(m_t.group(4)), int(m_t.group(5)), begin_sec or 0,
+                        )
+                except ValueError:
+                    base_dt = None
 
-        if hh and mm:
+        if base_dt is not None:
+            # 构造允许的时间窗口：精确分钟 (0) 与前后两分钟 (-2, -1, +1, +2)
+            target_hm_map = {}
+            for offset in (0, -1, 1, -2, 2):
+                cand_dt = base_dt + timedelta(minutes=offset)
+                cand_hh = f"{cand_dt.hour:02d}"
+                cand_mm = f"{cand_dt.minute:02d}"
+                cand_ymd = cand_dt.strftime("%Y%m%d") if has_date else ""
+                target_hm_map[(cand_hh, cand_mm)] = (offset, cand_dt, cand_ymd)
+
             pat = re.compile(
-                rf"_{re.escape(hh)}_{re.escape(mm)}_(\d{{1,2}})_Template_used_0(?:_|\.)",
+                r"_(\d{1,2})_(\d{2})_(\d{1,2})_Template_used_0(?:_|\.)",
                 re.IGNORECASE,
             )
             matched_dirs = {os.path.dirname(m["path"]) for m in matched_files if m.get("path")}
@@ -611,22 +633,40 @@ def find_pcd_files_for_task(
                 m_fn = pat.search(fname)
                 if not m_fn:
                     continue
+                fn_hh = m_fn.group(1).zfill(2)
+                fn_mm = m_fn.group(2)
+                hit = target_hm_map.get((fn_hh, fn_mm))
+                if not hit:
+                    continue
+
+                offset, cand_dt, cand_ymd = hit
+                is_fuzzy = 0 if offset == 0 else 1
                 dir_miss = 0 if (not matched_dirs or os.path.dirname(fpath) in matched_dirs) else 1
-                date_miss = 0 if (not ymd or ymd in fname) else 1
-                sec_diff = abs(int(m_fn.group(1)) - begin_sec) if begin_sec is not None else 0
-                tmpl_cands.append(((dir_miss, date_miss, sec_diff, fname), fpath))
+                date_miss = 0 if (not cand_ymd or cand_ymd in fname) else 1
+
+                cand_sec = int(m_fn.group(3))
+                if begin_sec is not None and 0 <= cand_sec <= 59:
+                    sec_diff = abs(
+                        (cand_dt.replace(second=cand_sec, microsecond=0) - base_dt.replace(microsecond=0)).total_seconds()
+                    )
+                else:
+                    sec_diff = abs(offset) * 60
+
+                tmpl_cands.append((
+                    (is_fuzzy, dir_miss, date_miss, sec_diff, abs(offset), fname),
+                    fpath, fn_hh, fn_mm, offset,
+                ))
 
             if tmpl_cands:
                 tmpl_cands.sort(key=lambda x: x[0])
-                best_path = tmpl_cands[0][1]
+                _, best_path, best_hh, best_mm, best_offset = tmpl_cands[0]
+                offset_tag = "" if best_offset == 0 else f" {best_offset:+d}分"
                 matched_files.insert(0, {
                     "role": "template",
                     "filename": os.path.basename(best_path),
                     "path": best_path,
                     "dir": os.path.basename(os.path.dirname(best_path)),
-                    "source": f"模板兜底({hh}:{mm} Template_used_0)",
-                })    
+                    "source": f"模板兜底({best_hh}:{best_mm}{offset_tag} Template_used_0)",
+                })
 
     return ordered_dirs, matched_files, all_pcd_files[:500]
-
-
