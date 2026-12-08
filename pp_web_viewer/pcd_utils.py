@@ -576,6 +576,57 @@ def find_pcd_files_for_task(
             matched_files = cands[:6]
             break
 
+    if not any(m.get("role") == "template" for m in matched_files) and task_begin_time:
+        hh = mm = ymd = ""
+        begin_sec = None
+        if target_dt is not None:
+            ymd = target_dt.strftime("%Y%m%d")
+            hh = f"{target_dt.hour:02d}"
+            mm = f"{target_dt.minute:02d}"
+            begin_sec = target_dt.second
+        else:
+            m_t = re.search(
+                r"(?:(\d{4})-(\d{2})-(\d{2})[-\sT])?(\d{1,2}):(\d{2})(?::(\d{2}))?",
+                str(task_begin_time).strip(),
+            )
+            if m_t:
+                ymd = f"{m_t.group(1)}{m_t.group(2)}{m_t.group(3)}" if m_t.group(1) else ""
+                hh = m_t.group(4).zfill(2)
+                mm = m_t.group(5).zfill(2)
+                begin_sec = int(m_t.group(6)) if m_t.group(6) is not None else None
+
+        if hh and mm:
+            pat = re.compile(
+                rf"_{re.escape(hh)}_{re.escape(mm)}_(\d{{1,2}})_Template_used_0(?:_|\.)",
+                re.IGNORECASE,
+            )
+            matched_dirs = {os.path.dirname(m["path"]) for m in matched_files if m.get("path")}
+            existing_paths = {m.get("path") for m in matched_files}
+            tmpl_cands = []
+
+            for fpath in all_pcd_files:
+                if fpath in existing_paths:
+                    continue
+                fname = os.path.basename(fpath)
+                m_fn = pat.search(fname)
+                if not m_fn:
+                    continue
+                dir_miss = 0 if (not matched_dirs or os.path.dirname(fpath) in matched_dirs) else 1
+                date_miss = 0 if (not ymd or ymd in fname) else 1
+                sec_diff = abs(int(m_fn.group(1)) - begin_sec) if begin_sec is not None else 0
+                tmpl_cands.append(((dir_miss, date_miss, sec_diff, fname), fpath))
+
+            if tmpl_cands:
+                tmpl_cands.sort(key=lambda x: x[0])
+                best_path = tmpl_cands[0][1]
+                matched_files.insert(0, {
+                    "role": "template",
+                    "filename": os.path.basename(best_path),
+                    "path": best_path,
+                    "dir": os.path.basename(os.path.dirname(best_path)),
+                    "source": f"模板兜底({hh}:{mm} Template_used_0)",
+                })    
+
     return ordered_dirs, matched_files, all_pcd_files[:500]
 
 
