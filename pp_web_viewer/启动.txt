@@ -14,4 +14,4 @@ http://10.65.196.82:8080
 /home/uto/analysis_tool/src/read_log_tool  #（修改为真实位置）
 
 #日志解析存放路径
-./workspace/项目名称/车号/日期_上传时间
+./workspace/项目名称/车号/日期/JIRA单号

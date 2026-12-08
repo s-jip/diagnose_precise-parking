@@ -37,9 +37,12 @@
     .btn-outline.active-front { background: #2563eb; color: #fff; border-color: #2563eb; }
     .btn-outline.active-rear { background: #dc2626; color: #fff; border-color: #dc2626; }
     .btn-outline.active-mode { background: #0284c7; color: #fff; border-color: #0284c7; }
-    .status-bar { background: #e2e8f0; padding: 5px 16px; font-size: 12px; color: #334155; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid #cbd5e1; }
-    .issue-banner { flex: 1; min-width: 0; display: none; align-items: center; gap: 8px; padding: 5px 14px; border-radius: 5px; background: #fef3c7; border: 1.5px solid #f59e0b; border-left: 5px solid #d97706; color: #7c2d12; font-size: 15px; line-height: 1.35; overflow: hidden; box-shadow: 0 1px 3px rgba(217, 119, 6, 0.15); }
-    .issue-banner.muted { background: #f1f5f9; border-color: #cbd5e1; border-left-color: #94a3b8; color: #64748b; box-shadow: none; }
+    .sidebar-status { background: #e2e8f0; padding: 6px 10px; font-size: 12px; color: #334155; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #cbd5e1; flex-shrink: 0; }
+    .sidebar-status #statusText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sidebar-status #summaryStats { flex-shrink: 0; color: #475569; font-size: 11.5px; }
+    .top-info-card { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0; }
+    .issue-banner { width: 100%; min-width: 0; display: none; align-items: center; gap: 8px; padding: 6px 12px; background: #fef3c7; border-bottom: 1px solid #fcd34d; border-left: 5px solid #d97706; color: #7c2d12; font-size: 15px; line-height: 1.35; overflow: hidden; }
+    .issue-banner.muted { background: #f8fafc; border-bottom-color: #e2e8f0; border-left-color: #94a3b8; color: #64748b; }
     .issue-banner-tag { flex-shrink: 0; font-size: 15px; font-weight: 700; color: #1d4ed8; background: #dbeafe; padding: 1px 8px; border-radius: 4px; text-decoration: none; }
     .issue-banner-tag:hover { background: #bfdbfe; text-decoration: underline; }
     .issue-banner-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
@@ -63,7 +66,7 @@
     .badge-muted { background: #e2e8f0; color: #475569; }
 
     .workspace { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 8px 10px; gap: 6px; min-width: 0; }
-    .meta-card { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px 10px; font-size: 12px; flex-shrink: 0; }
+    .meta-card { background: #fff; padding: 8px 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px 10px; font-size: 12px; }
     .meta-item span { color: #64748b; }
     .meta-item strong { color: #0f172a; }
     .upper-pane { flex: 1; min-height: 180px; display: flex; flex-direction: column; overflow: hidden; }
@@ -118,6 +121,8 @@
     .resizer:hover { background: #3b82f6; }
     .csv-dock { height: 240px; min-height: 36px; background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0; }
     .csv-dock.collapsed { height: 36px !important; }
+    .csv-dock.collapsed .csv-header { border-bottom: none; }
+    .csv-dock.collapsed .csv-table-wrap { display: none; }
     .csv-header { padding: 5px 10px; background: #f8fafc; border-bottom: 1px solid #cbd5e1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: 12px; flex-shrink: 0; }
     .csv-header-left, .csv-header-right { display: flex; align-items: center; gap: 8px; }
     .csv-table-wrap { flex: 1; overflow: auto; }
@@ -178,17 +183,13 @@
     </label>
   </header>
 
-  <div class="status-bar">
-    <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
-      <button class="btn btn-sm btn-outline" id="btnToggleSidebar" onclick="toggleSidebar()">◀ 收起左侧栏</button>
-      <span id="statusText">请点击「选择文件夹」访问已解析目录，或点击「上传压缩包」自动解析</span>
-    </div>
-    <div id="issueBanner" class="issue-banner"></div>
-    <span id="summaryStats" style="flex-shrink:0;color:#475569"></span>
-  </div>
-
   <div class="main">
     <aside class="sidebar" id="leftSidebar">
+      <div class="sidebar-status">
+        <button class="btn btn-sm btn-outline" id="btnToggleSidebar" onclick="toggleSidebar()">◀ 收起左侧栏</button>
+        <span id="statusText">请上传「所需压缩包」自动解析</span>
+        <span id="summaryStats"></span>
+      </div>
       <div class="filter-box">
         <input type="text" id="timeQuery" placeholder="上报时间定位，如 20:12" oninput="renderTable()" />
         <input type="text" id="deviceQuery" style="max-width:95px" placeholder="设备/结果" oninput="renderTable()" />
@@ -209,8 +210,12 @@
     </aside>
 
     <section class="workspace">
-      <div class="meta-card" id="metaCard">
-        <div class="meta-item"><span>提示：</span><strong>请在左侧或下方完整 CSV 表中点击任意一次精停任务</strong></div>
+      <button class="btn btn-sm btn-outline" id="btnExpandSidebar" style="display:none;align-self:flex-start" onclick="toggleSidebar()">▶ 展开左侧栏</button>
+      <div class="top-info-card">
+        <div id="issueBanner" class="issue-banner"></div>
+        <div class="meta-card" id="metaCard">
+          <div class="meta-item"><span>提示：</span><strong>请在左侧或下方完整 CSV 表中点击任意一次精停任务</strong></div>
+        </div>
       </div>
 
       <div class="upper-pane">
@@ -305,7 +310,7 @@
 
       <div class="resizer" id="csvResizer" title="上下拖动调整完整 CSV 表格高度"></div>
 
-      <div class="csv-dock" id="csvDock">
+      <div class="csv-dock collapsed" id="csvDock">
         <div class="csv-header">
           <div class="csv-header-left">
             <strong>完整 CSV 统计表</strong>
@@ -453,7 +458,10 @@
 
   function setStatus(msg) {
     const el = document.getElementById("statusText");
-    if (el) el.textContent = msg;
+    if (el) {
+      el.textContent = msg;
+      el.title = msg;
+    }
   }
 
   async function safeFetchJson(url, options) {
@@ -865,7 +873,7 @@
       const summaryEl = document.getElementById("summaryStats");
       if (data.has_csv !== false) {
         if (summaryEl) {
-          summaryEl.textContent = `共 ${allTasks.length} 条任务`;
+          // summaryEl.textContent = `共 ${allTasks.length} 条任务`;
           summaryEl.title = `CSV: ${data.csv_path}`;
         }
         setStatus("加载成功！");
@@ -1145,8 +1153,10 @@
   function toggleSidebar() {
     const sidebar = document.getElementById("leftSidebar");
     const btn = document.getElementById("btnToggleSidebar");
+    const expandBtn = document.getElementById("btnExpandSidebar");
     const collapsed = sidebar.classList.toggle("collapsed");
-    btn.textContent = collapsed ? "▶ 展开左侧栏" : "◀ 收起左侧栏";
+    if (btn) btn.textContent = collapsed ? "▶ 展开左侧栏" : "◀ 收起左侧栏";
+    if (expandBtn) expandBtn.style.display = collapsed ? "" : "none";
     resizeActiveViews();
   }
 

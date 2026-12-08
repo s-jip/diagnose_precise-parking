@@ -3,4 +3,15 @@ uvicorn>=0.29.0
 python-multipart>=0.0.9
 pandas>=2.0.0
 numpy>=1.24.0
+playwright>=1.40.0
+ddddocr>=1.4.11
+requests>=2.31.0
 plotly>=5.18.0, <6.0
+
+# 可选：仅在 ai_agent 切换为 openai/HTTP 协议直连时取消注释（默认 opencode CLI 驱动无需安装）
+# httpx>=0.27.0
+# openai>=1.30.0
+
+#新机部署补充下载（pip无法自动下载非python依赖）
+#playwright install chromium
+#playwright install-deps chromium
