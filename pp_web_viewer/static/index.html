@@ -879,10 +879,10 @@
         setStatus("加载成功！");
       } else {
         if (summaryEl) {
-          summaryEl.textContent = `无CSV模式 | ${allTasks.length} 条 | ${data.pcd_count ?? 0} 个PCD`;
+          // summaryEl.textContent = `无CSV模式 | ${allTasks.length} 条 | ${data.pcd_count ?? 0} 个PCD`;
           summaryEl.title = data.log_dir;
         }
-        setStatus("当前日志未生成统计 CSV，已切换为原文日志 + PCD 模式");
+        setStatus("当前日志未生成统计 CSV");
       }
 
       const initTitle = (data.jira_title || "").trim();

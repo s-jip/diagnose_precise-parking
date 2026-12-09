@@ -75,6 +75,70 @@ def _extract_from_csv(root_dir: Path) -> Dict[str, str]:
     return info
 
 
+_RE_LOG_PROJECT = [
+    re.compile(r"(?i)\[Project\s+Param\]\s*project_name\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]{2,32})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])project_name\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])project\s*[\]:=]+\s*\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
+]
+_RE_LOG_VEHICLE = [
+    re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
+]
+_INVALID_META_TOKENS = {
+    "not", "null", "none", "nan", "true", "false", "config", "param",
+    "read", "name", "unknown", "dir", "path", "file", "info", "id",
+}
+
+
+def _extract_from_raw_logs(root_dir: Path) -> Dict[str, str]:
+    info: Dict[str, str] = {}
+    pp_logs = []
+    other_logs = []
+    try:
+        for p in sorted(root_dir.rglob("*.log")):
+            try:
+                if not p.is_file() or p.stat().st_size == 0:
+                    continue
+            except OSError:
+                continue
+            if "uto_precise_parking" in p.name.lower():
+                pp_logs.append(p)
+            else:
+                other_logs.append(p)
+    except Exception:
+        return info
+
+    for log_path in (pp_logs + other_logs)[:12]:
+        if info.get("project_name") and info.get("vehicle") and info.get("date"):
+            break
+        try:
+            with open(str(log_path), "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    low = line.lower()
+                    if not info.get("project_name") and "project" in low:
+                        for pat in _RE_LOG_PROJECT:
+                            m = pat.search(line)
+                            if m and m.group(1).lower() not in _INVALID_META_TOKENS:
+                                info["project_name"] = m.group(1)
+                                break
+                    if not info.get("vehicle") and ("license_plate" in low or "vehicle_id" in low or "car_id" in low):
+                        for pat in _RE_LOG_VEHICLE:
+                            m = pat.search(line)
+                            if m and m.group(1).lower() not in _INVALID_META_TOKENS:
+                                info["vehicle"] = m.group(1)
+                                break
+                    if not info.get("date"):
+                        d = _normalize_date(line)
+                        if d:
+                            info["date"] = d
+                    if info.get("project_name") and info.get("vehicle") and info.get("date"):
+                        break
+        except OSError:
+            continue
+    return info
+
+
 def _extract_from_files_and_hints(root_dir: Path, hints: str) -> Dict[str, str]:
     info: Dict[str, str] = {}
     sample_names = [hints]
@@ -166,19 +230,21 @@ def finalize_workspace_dir(
     """
     decoded_hints = urllib.parse.unquote(extra_hints or "")
     csv_meta = _extract_from_csv(staging_dir)
+    log_meta = _extract_from_raw_logs(staging_dir)
     file_meta = _extract_from_files_and_hints(staging_dir, decoded_hints)
 
     final_project = _resolve_project_name(
         raw_project=project_name,
-        detected_project=csv_meta.get("project_name") or file_meta.get("project_name") or "",
+        detected_project=csv_meta.get("project_name") or log_meta.get("project_name") or file_meta.get("project_name") or "",
     )
     final_vehicle = _resolve_vehicle(
         raw_vehicle=vehicle,
-        detected_vehicle=csv_meta.get("vehicle") or file_meta.get("vehicle") or "",
+        detected_vehicle=csv_meta.get("vehicle") or log_meta.get("vehicle") or file_meta.get("vehicle") or "",
     )
     final_date = (
         _normalize_date(date_str)
         or csv_meta.get("date")
+        or log_meta.get("date")
         or file_meta.get("date")
         or "unknown_date"
     )

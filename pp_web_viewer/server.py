@@ -125,23 +125,19 @@ def _unzip_all(target_dir: str) -> List[str]:
 
 _RE_DIR_SAFE = re.compile(r"[^\w\-.]+")
 _RE_META_PROJECT = [
-    re.compile(r"(?i)\[Project\s+Param\]\s*project_name\s*[:=]\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)(?:^|[\s,\[])project_name\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{1,32})"),
+    re.compile(r"(?i)\[Project\s+Param\]\s*project_name\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]{2,32})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])project_name\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])project\s*[\]:=]+\s*\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
 ]
 _RE_META_PLATE = [
-    re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)(?:^|[\s,\[])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{1,24})"),
+    re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
 ]
-_RE_META_PLATE = [
-    re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)(?:^|[\s,\[])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{1,24})"),
-]
-_RE_META_DATE_SEP = re.compile(r"(?<!\d)(20\d{2})[-_/.](\d{2})[-_/.](\d{2})(?!\d)")       # ← 替换原 _RE_META_DATE_DASH
-_RE_META_DATE_COMPACT = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")              # 保持不变
-_RE_META_CAR_DIR = re.compile(r"(?i)(?:^|[/_-])(\d{2,6})log(?:$|[/_-])")                 # 保持不变
-_RE_META_JIRA_ID = re.compile(r"(?<![A-Za-z0-9])(HH-\d{4,10})(?!\d)", re.IGNORECASE)     # ← 新增
+_RE_META_DATE_SEP = re.compile(r"(?<!\d)(20\d{2})[-_/.](\d{2})[-_/.](\d{2})(?!\d)")
+_RE_META_DATE_COMPACT = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")
+_RE_META_CAR_DIR = re.compile(r"(?i)(?:^|[/_-])(\d{2,6})log(?:$|[/_-])")
+_RE_META_JIRA_ID = re.compile(r"(?<![A-Za-z0-9])(HH-\d{4,10})(?!\d)", re.IGNORECASE)
 
 
 def _is_subpath(child_path: str, parent_path: str) -> bool:
@@ -157,7 +153,10 @@ def _sanitize_dir_part(val: Optional[str], default: str) -> str:
     s = str(val).strip()
     if s.endswith(".0") and s[:-2].isdigit():
         s = s[:-2]
-    if not s or s.lower() in ("nan", "none", "null", "unknown", "-", "not", "config", "param", "read"):
+    if not s or s.lower() in (
+        "nan", "none", "null", "unknown", "unknown_project", "unknown_vehicle",
+        "unknown_car", "unknown_date", "-", "not", "config", "param", "read",
+    ):
         return default
     s = _RE_DIR_SAFE.sub("_", s).strip("._-")
     return s or default
@@ -182,17 +181,26 @@ def _norm_date_ymd(raw: str) -> Optional[str]:
 def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
     """
     自动从解压后的目录中提取：项目名称 (project_name)、车号 (license_plate)、日志日期 (log_date)
-    优先级：统计 CSV -> 原文 .log 内容 -> .prototxt/.pcd/目录文件名
+    优先级：统计 CSV -> 原文 .log 全文扫描(命中即停) -> .prototxt/.pcd/目录文件名
     """
     project_name: Optional[str] = None
     license_plate: Optional[str] = None
     log_date: Optional[str] = None
 
-    # 1. 若已有统计 CSV，优先直接读取
-    csv_path = os.path.join(target_dir, "uto_precise_parking_all_logs_statistics.csv")
-    if os.path.isfile(csv_path):
+    # 1. 若已有统计 CSV（含子目录），优先直接读取
+    csv_candidates: List[str] = []
+    root_csv = os.path.join(target_dir, "uto_precise_parking_all_logs_statistics.csv")
+    if os.path.isfile(root_csv):
+        csv_candidates.append(root_csv)
+    else:
+        for cur_root, _, files in os.walk(target_dir):
+            if "uto_precise_parking_all_logs_statistics.csv" in files:
+                csv_candidates.append(os.path.join(cur_root, "uto_precise_parking_all_logs_statistics.csv"))
+                break
+
+    if csv_candidates:
         try:
-            df = pd.read_csv(csv_path, nrows=30)
+            df = pd.read_csv(csv_candidates[0], nrows=30)
             if "project_name" in df.columns:
                 vals = [str(v).strip() for v in df["project_name"].dropna().tolist() if str(v).strip()]
                 if vals:
@@ -211,9 +219,6 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
         except Exception:
             pass
 
-    if project_name and license_plate and log_date:
-        return {"project_name": project_name, "license_plate": license_plate, "log_date": log_date}
-
     # 2. 收集日志文件与文件名线索
     pp_logs: List[str] = []
     other_logs: List[str] = []
@@ -227,6 +232,11 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
             low = fname.lower()
             fpath = os.path.join(cur_root, fname)
             if low.endswith(".log"):
+                try:
+                    if os.path.getsize(fpath) == 0:
+                        continue
+                except OSError:
+                    continue
                 if "uto_precise_parking" in low:
                     pp_logs.append(fpath)
                 else:
@@ -245,18 +255,19 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
                 if dt:
                     log_date = dt
 
-    # 3. 扫描原文日志头部提取项目名、车号与日期
-    invalid_tokens = {"not", "null", "none", "nan", "true", "false", "config", "param", "read"}
-    for lpath in (pp_logs + other_logs)[:8]:
+    # 3. 扫描原文日志提取项目名、车号与日期（取消 4000 行早停，快速关键词预筛 + 三项齐全立即退出）
+    invalid_tokens = {
+        "not", "null", "none", "nan", "true", "false", "config", "param",
+        "read", "name", "unknown", "dir", "path", "file", "info", "id",
+    }
+    for lpath in (pp_logs + other_logs)[:12]:
         if project_name and license_plate and log_date:
             break
         try:
             with open(lpath, "r", encoding="utf-8", errors="ignore") as f:
-                for idx, line in enumerate(f):
-                    if idx >= 4000:
-                        break
+                for line in f:
                     low_line = line.lower()
-                    if not project_name and "project_name" in low_line:
+                    if not project_name and "project" in low_line:
                         for pat in _RE_META_PROJECT:
                             m = pat.search(line)
                             if m and m.group(1).lower() not in invalid_tokens:
@@ -277,7 +288,7 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
         except OSError:
             continue
 
-    # 4. 目录/文件名兜底提取车号与日期
+    # 4. 目录/文件名兜底提取车号、日期与单号
     for name in all_names:
         if not license_plate:
             m_cd = _RE_META_CAR_DIR.search(name)
@@ -492,6 +503,42 @@ def _relocate_dir_and_fix_csv(old_dir: str, new_dir: str) -> str:
             pass
 
     return new_abs
+
+
+def _maybe_relocate_unknown_ws_dir(
+    abs_log_dir: str,
+    project_name: Optional[str],
+    license_plate: Optional[str],
+    log_date: Optional[str],
+) -> str:
+    """若目录位于 workspace 且仍含 unknown_*，且本次提取到了真实字段，则自动归位至标准 4 级目录"""
+    abs_ws = os.path.abspath(WORKSPACE_DIR)
+    abs_dir = os.path.abspath(abs_log_dir)
+    if not _is_subpath(abs_dir, abs_ws) or abs_dir == abs_ws:
+        return abs_dir
+
+    rel_parts = os.path.relpath(abs_dir, abs_ws).split(os.sep)
+    if len(rel_parts) < 4:
+        return abs_dir
+
+    old_proj, old_plate, old_date, existing_jira = rel_parts[0], rel_parts[1], rel_parts[2], rel_parts[3]
+    unknown_set = {"unknown_project", "unknown_vehicle", "unknown_car", "unknown_date"}
+    if not any(p in unknown_set for p in (old_proj, old_plate, old_date)):
+        return abs_dir
+
+    new_proj = _sanitize_dir_part(project_name, "unknown_project") if old_proj == "unknown_project" else old_proj
+    new_plate = _sanitize_dir_part(license_plate, "unknown_vehicle") if old_plate in ("unknown_vehicle", "unknown_car") else old_plate
+    norm_d = _norm_date_ymd(log_date or "") if old_date == "unknown_date" else old_date
+    new_date = _sanitize_dir_part(norm_d, "unknown_date") if old_date == "unknown_date" else old_date
+
+    # 没有任何一个 unknown_* 字段得到实际补全，跳过搬迁防止自身撞名加后缀
+    if (new_proj, new_plate, new_date) == (old_proj, old_plate, old_date):
+        return abs_dir
+
+    new_dir, _ = _build_organized_workspace_dir(new_proj, new_plate, new_date, existing_jira)
+    if os.path.abspath(new_dir) == abs_dir:
+        return abs_dir
+    return _relocate_dir_and_fix_csv(abs_dir, new_dir)
 
 
 def _resolve_jira_id_for_dir(abs_log_dir: str) -> str:
@@ -1193,31 +1240,18 @@ def load_and_parse(req: LoadRequest):
                 parse_warning = f"未找到 run.sh ({run_sh})，已跳过解析直接读取原文日志与点云"
 
         # 正常分支：存在统计 CSV
-        # 正常分支：存在统计 CSV
         if os.path.exists(csv_path):
-            # 若上传/下载前未能识别出项目名、车号或日志日期（落入 unknown_*），利用刚生成的 CSV 自动修正 4 级目录
-            if _is_subpath(abs_log_dir, WORKSPACE_DIR) and any(
-                f"{os.sep}{tok}{os.sep}" in abs_log_dir
-                for tok in ("unknown_project", "unknown_vehicle", "unknown_car", "unknown_date")
-            ):
-                csv_meta = _extract_upload_metadata(abs_log_dir)
-                if csv_meta["project_name"] or csv_meta["license_plate"] or csv_meta["log_date"]:
-                    existing_jira = os.path.basename(abs_log_dir)
-                    rel_parts = os.path.relpath(abs_log_dir, WORKSPACE_DIR).split(os.sep)
-                    cur_proj = rel_parts[0] if len(rel_parts) >= 4 and rel_parts[0] != "unknown_project" else None
-                    cur_plate = rel_parts[1] if len(rel_parts) >= 4 and rel_parts[1] not in ("unknown_vehicle", "unknown_car") else None
-                    cur_date = rel_parts[2] if len(rel_parts) >= 4 and rel_parts[2] != "unknown_date" else None
-
-                    new_dir, _ = _build_organized_workspace_dir(
-                        csv_meta["project_name"] or cur_proj,
-                        csv_meta["license_plate"] or cur_plate,
-                        csv_meta["log_date"] or cur_date,
-                        existing_jira,
-                    )
-                    if os.path.abspath(new_dir) != abs_log_dir:
-                        abs_log_dir = _relocate_dir_and_fix_csv(abs_log_dir, new_dir)
-                        csv_path = os.path.join(abs_log_dir, "uto_precise_parking_all_logs_statistics.csv")
-                        no_csv_marker = os.path.join(abs_log_dir, ".pp_parsed_no_csv")
+            csv_meta = _extract_upload_metadata(abs_log_dir)
+            new_abs = _maybe_relocate_unknown_ws_dir(
+                abs_log_dir,
+                csv_meta["project_name"],
+                csv_meta["license_plate"],
+                csv_meta["log_date"],
+            )
+            if new_abs != abs_log_dir:
+                abs_log_dir = new_abs
+                csv_path = os.path.join(abs_log_dir, "uto_precise_parking_all_logs_statistics.csv")
+                no_csv_marker = os.path.join(abs_log_dir, ".pp_parsed_no_csv")
             df = pd.read_csv(csv_path)
             df = _deduplicate_tasks_df(df)
             df = _fill_missing_pkg_meta(df, abs_log_dir)
@@ -1250,6 +1284,23 @@ def load_and_parse(req: LoadRequest):
             if parse_warning:
                 detail_msg += f" | {parse_warning}"
             raise HTTPException(status_code=404, detail=detail_msg)
+
+        # 无 CSV 分支同样根据原文日志 / PCD 提取到的项目名、车号与日期自动修正 unknown_* 目录
+        raw_proj = hints.get("project_name") or next((t.get("project_name") for t in raw_tasks if t.get("project_name")), None)
+        raw_plate = hints.get("license_plate") or next((t.get("license_plate") for t in raw_tasks if t.get("license_plate")), None)
+        raw_date = next(
+            (_norm_date_ymd(str(t.get("task_begin_time") or t.get("task_end_time") or "")) for t in raw_tasks if t.get("task_begin_time") or t.get("task_end_time")),
+            None,
+        )
+        new_abs = _maybe_relocate_unknown_ws_dir(abs_log_dir, raw_proj, raw_plate, raw_date)
+        if new_abs != abs_log_dir:
+            old_abs = abs_log_dir
+            abs_log_dir = new_abs
+            no_csv_marker = os.path.join(abs_log_dir, ".pp_parsed_no_csv")
+            for t in raw_tasks:
+                lp = t.get("log_path")
+                if isinstance(lp, str) and lp.startswith(old_abs):
+                    t["log_path"] = abs_log_dir + lp[len(old_abs):]
 
         try:
             with open(no_csv_marker, "w", encoding="utf-8") as mf:
