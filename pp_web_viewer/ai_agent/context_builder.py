@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from .config import RULES_DIR
+from .curve_analyzer import build_curve_summary_text
+from .log_analyzer import build_log_summary_text
 
 SKILLS_DIR = RULES_DIR.parent / "skills"
 
@@ -170,5 +172,16 @@ def build_prompt(question: str, context: Dict[str, Any], include_rules: bool = T
                 parts.append(f"【补充专项技能: {', '.join(selected_skills)}】\n" + skills_text)
 
     parts.append(format_context_snapshot(context))
+
+    if "pp_curve" in selected_skills:
+        curve_summary = build_curve_summary_text(context)
+        if curve_summary:
+            parts.append(curve_summary)
+
+    if "pp_log" in selected_skills:
+        log_summary = build_log_summary_text(question, context)
+        if log_summary:
+            parts.append(log_summary)
+
     parts.append("【用户问题】\n" + question.strip())
     return "\n\n".join(parts)

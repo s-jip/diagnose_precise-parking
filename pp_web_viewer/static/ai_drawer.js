@@ -157,6 +157,7 @@
 
     return {
       log_dir: typeof currentLogDir !== "undefined" ? currentLogDir : "",
+      tool_dir: document.getElementById("toolDir") ? document.getElementById("toolDir").value.trim() : "",
       has_csv: typeof currentHasCsv !== "undefined" ? !!currentHasCsv : true,
       current_tab: typeof currentTab !== "undefined" ? currentTab : "",
       dataset_summary: {
