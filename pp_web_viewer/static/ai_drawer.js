@@ -226,7 +226,7 @@
       box.innerHTML = `
         <div class="ai-msg ai-msg-assistant">
           <div class="ai-md">
-            <p>已就绪。我会按 <code>ai_agent/rules/</code> 下的排查规则，结合当前选中的任务、原文日志、统计 CSV 和点云信息自主查证。</p>
+            <p>已就绪。我会按排查规则，结合当前选中的任务、原文日志、统计 CSV 和点云信息自主查证。</p>
             <p>可直接点击上方快捷问题，或在下方输入具体现象（如：“帮我查第 #24 次为什么判定异常，并核对 disable_flag=1 前后的原文日志”）。</p>
           </div>
         </div>
@@ -487,9 +487,9 @@
       </div>
       <div class="ai-context-pill" id="aiContextBanner">现场同步中...</div>
       <div class="ai-quick-bar">
-        <button type="button" class="ai-quick-btn" data-q="请按排查SOP分析当前选中任务为什么出现该结果，并核对原文日志关键行号。">诊断当前任务</button>
-        <button type="button" class="ai-quick-btn" data-q="请汇总当前日志包里所有非 Success 任务，按异常原因分类并指出共性问题。">汇总本包异常</button>
-        <button type="button" class="ai-quick-btn" data-q="请核对当前任务 disable_flag=1 前后的原文日志、x/yaw 补偿参数与点云分布是否合理。">核对补偿与点云</button>
+        <button type="button" class="ai-quick-btn" data-q="分析此次任务曲线，给出清晰简洁结论">诊断当前任务曲线</button>
+        <button type="button" class="ai-quick-btn" data-q="分析此次任务日志，给出清晰简洁结论">诊断当前任务日志</button>
+        <button type="button" class="ai-quick-btn" data-q="__CURRENT_ISSUE__">诊断当前问题</button>
       </div>
       <div class="ai-messages" id="aiMessages"></div>
       <div class="ai-input-area">
@@ -527,7 +527,20 @@
     });
 
     aside.querySelectorAll(".ai-quick-btn").forEach(btn => {
-      btn.onclick = () => sendQuestion(btn.dataset.q);
+      btn.onclick = () => {
+        let q = btn.getAttribute("data-q") || "";
+        if (q === "__CURRENT_ISSUE__") {
+          const banner = document.getElementById("issueBanner");
+          const issueText = banner && !banner.classList.contains("muted")
+            ? (banner.title || banner.textContent || "").trim()
+            : "";
+
+          q = issueText && !issueText.includes("正在读取")
+            ? `请结合当前问题单描述分析本次精停任务原因：${issueText}`
+            : "根据问题单当前信息，分析精停任务状况";
+        }
+        sendQuestion(q);
+      };
     });
 
     resetSession(true);
