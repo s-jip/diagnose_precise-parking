@@ -80,10 +80,9 @@ _RE_LOG_PROJECT = [
     re.compile(r"(?i)(?<![A-Za-z0-9_])project_name\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
     re.compile(r"(?i)(?<![A-Za-z0-9_])project\s*[\]:=]+\s*\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
 ]
-_RE_LOG_VEHICLE = [
+_RE_LOG_LICENSE_PLATE = [
     re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])license_plate\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
 ]
 _INVALID_META_TOKENS = {
     "not", "null", "none", "nan", "true", "false", "config", "param",
@@ -122,8 +121,8 @@ def _extract_from_raw_logs(root_dir: Path) -> Dict[str, str]:
                             if m and m.group(1).lower() not in _INVALID_META_TOKENS:
                                 info["project_name"] = m.group(1)
                                 break
-                    if not info.get("vehicle") and ("license_plate" in low or "vehicle_id" in low or "car_id" in low):
-                        for pat in _RE_LOG_VEHICLE:
+                    if not info.get("vehicle") and "license_plate" in low:
+                        for pat in _RE_LOG_LICENSE_PLATE:
                             m = pat.search(line)
                             if m and m.group(1).lower() not in _INVALID_META_TOKENS:
                                 info["vehicle"] = m.group(1)
@@ -159,14 +158,7 @@ def _extract_from_files_and_hints(root_dir: Path, hints: str) -> Dict[str, str]:
     if m_proj:
         info["project_name"] = m_proj.group(1).upper()
 
-    # 2. 车号（优先匹配点云文件名里的 4 位车号，如 pcd_8207_，其次匹配 [8207] 或 -8207_5807）
-    m_veh = re.search(r"pcd_(\d{4})_", joined, re.IGNORECASE)
-    if not m_veh:
-        m_veh = re.search(r"\[(\d{4})\]", joined)
-    if not m_veh:
-        m_veh = re.search(r"-(\d{4})_\d{4}", joined)
-    if m_veh:
-        info["vehicle"] = m_veh.group(1)
+    # 车号严格仅由 CSV / 原文日志中的 license_plate 决定，不从文件名或提示文本推断
 
     # 3. 日期（优先匹配 2026-12-07 / 2026_12_07）
     d = _normalize_date(joined)
@@ -195,14 +187,9 @@ def _resolve_project_name(raw_project: str, detected_project: str) -> str:
 
 
 def _resolve_vehicle(raw_vehicle: str, detected_vehicle: str) -> str:
+    """车号严格只由 license_plate 决定，忽略外部传入的 raw_vehicle。"""
     if detected_vehicle:
         return sanitize_segment(detected_vehicle, "unknown_vehicle")
-    rv = (raw_vehicle or "").strip()
-    if rv:
-        m = re.search(r"-(\d{4})(?:_|$)", rv)
-        if m:
-            return m.group(1)
-        return sanitize_segment(rv, "unknown_vehicle")
     return "unknown_vehicle"
 
 
@@ -238,8 +225,8 @@ def finalize_workspace_dir(
         detected_project=csv_meta.get("project_name") or log_meta.get("project_name") or file_meta.get("project_name") or "",
     )
     final_vehicle = _resolve_vehicle(
-        raw_vehicle=vehicle,
-        detected_vehicle=csv_meta.get("vehicle") or log_meta.get("vehicle") or file_meta.get("vehicle") or "",
+        raw_vehicle="",
+        detected_vehicle=csv_meta.get("vehicle") or log_meta.get("vehicle") or "",
     )
     final_date = (
         _normalize_date(date_str)

@@ -129,14 +129,12 @@ _RE_META_PROJECT = [
     re.compile(r"(?i)(?<![A-Za-z0-9_])project_name\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
     re.compile(r"(?i)(?<![A-Za-z0-9_])project\s*[\]:=]+\s*\[?[\"']?\s*([A-Za-z0-9_\-]{2,32})"),
 ]
-_RE_META_PLATE = [
+_RE_META_LICENSE_PLATE = [
     re.compile(r"(?i)\[Project\s+Param\]\s*license_plate\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)\[Mechanical\s+Info\]\s*vehicle_id\s*[:=]\s*[\"'\[]?\s*([A-Za-z0-9_\-]+)"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_])(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])license_plate\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]{1,24})"),
 ]
 _RE_META_DATE_SEP = re.compile(r"(?<!\d)(20\d{2})[-_/.](\d{2})[-_/.](\d{2})(?!\d)")
 _RE_META_DATE_COMPACT = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)")
-_RE_META_CAR_DIR = re.compile(r"(?i)(?:^|[/_-])(\d{2,6})log(?:$|[/_-])")
 _RE_META_JIRA_ID = re.compile(r"(?<![A-Za-z0-9])(HH-\d{4,10})(?!\d)", re.IGNORECASE)
 
 
@@ -181,7 +179,7 @@ def _norm_date_ymd(raw: str) -> Optional[str]:
 def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
     """
     自动从解压后的目录中提取：项目名称 (project_name)、车号 (license_plate)、日志日期 (log_date)
-    优先级：统计 CSV -> 原文 .log 全文扫描(命中即停) -> .prototxt/.pcd/目录文件名
+    车号严格仅取自：统计 CSV 的 license_plate 列 -> 原文 .log 的 license_plate 字段。
     """
     project_name: Optional[str] = None
     license_plate: Optional[str] = None
@@ -219,7 +217,7 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
         except Exception:
             pass
 
-    # 2. 收集日志文件与文件名线索
+    # 2. 收集日志文件与文件名线索（文件名不再参与车号提取）
     pp_logs: List[str] = []
     other_logs: List[str] = []
     all_names: List[str] = []
@@ -241,21 +239,16 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
                     pp_logs.append(fpath)
                 else:
                     other_logs.append(fpath)
-            if not project_name or not license_plate:
+            if not project_name:
                 m_pt = _RE_PCD_PROTOTXT_META.search(fname)
                 if m_pt:
-                    project_name = project_name or m_pt.group(1)
-                    license_plate = license_plate or m_pt.group(2)
-            if not license_plate and low.endswith(".pcd"):
-                m_pl = _RE_PCD_PLATE.search(fname)
-                if m_pl:
-                    license_plate = m_pl.group(1)
+                    project_name = m_pt.group(1)
             if not log_date and "uto_precise_parking" in low:
                 dt = _norm_date_ymd(fname)
                 if dt:
                     log_date = dt
 
-    # 3. 扫描原文日志提取项目名、车号与日期（取消 4000 行早停，快速关键词预筛 + 三项齐全立即退出）
+    # 3. 扫描原文日志提取项目名、license_plate 与日期
     invalid_tokens = {
         "not", "null", "none", "nan", "true", "false", "config", "param",
         "read", "name", "unknown", "dir", "path", "file", "info", "id",
@@ -273,8 +266,8 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
                             if m and m.group(1).lower() not in invalid_tokens:
                                 project_name = m.group(1)
                                 break
-                    if not license_plate and ("license_plate" in low_line or "vehicle_id" in low_line or "car_id" in low_line):
-                        for pat in _RE_META_PLATE:
+                    if not license_plate and "license_plate" in low_line:
+                        for pat in _RE_META_LICENSE_PLATE:
                             m = pat.search(line)
                             if m and m.group(1).lower() not in invalid_tokens:
                                 license_plate = m.group(1)
@@ -288,12 +281,8 @@ def _extract_upload_metadata(target_dir: str) -> Dict[str, Optional[str]]:
         except OSError:
             continue
 
-    # 4. 目录/文件名兜底提取车号、日期与单号
+    # 4. 目录/文件名仅兜底日期与单号，不兜底车号
     for name in all_names:
-        if not license_plate:
-            m_cd = _RE_META_CAR_DIR.search(name)
-            if m_cd:
-                license_plate = m_cd.group(1)
         if not log_date:
             dt = _norm_date_ymd(name)
             if dt:
@@ -766,7 +755,7 @@ _RE_PCD_SEQ = re.compile(r"(?i)(?:template_used|first_frame|after_disable)_(\d+)
 _RE_RAW_KV = {
     "software_version": re.compile(r"(?i)(?:software_version|sw_version|version)\s*[\]:=\s]+\[?\s*([tv]?\d+\.\d+(?:\.\d+)+[\w.\-]*)"),
     "project_name": re.compile(r"(?i)(?:project_name|project)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]{2,24})"),
-    "license_plate": re.compile(r"(?i)(?:license_plate|vehicle_id|car_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]+)"),
+    "license_plate": re.compile(r"(?i)(?<![A-Za-z0-9_])license_plate\s*[\]:=\s]+\[?[\"']?\s*([A-Za-z0-9_\-]+)"),
     "work_status": re.compile(r"(?i)work_status\s*[\]:=\s]+\[?\s*(LOADING|UNLOADING)"),
     "target_device_id": re.compile(r"(?i)(?:target_device_id|device_id|crane_id)\s*[\]:=\s]+\[?\s*([A-Za-z0-9_\-]+)"),
     "lane_id": re.compile(r"(?i)lane_id\s*[\]:=\s]+\[?\s*([+-]?\d+)"),
@@ -786,23 +775,16 @@ def _norm_ts_str(raw_ts: str) -> str:
 
 
 def _infer_pkg_hints(abs_log_dir: str) -> Dict[str, Any]:
-    """从日志包内的 .prototxt / .pcd 文件名中推断项目名、车号及已存在的 PCD 次数"""
+    """从日志包内的 .prototxt / .pcd 文件名中推断项目名及已存在的 PCD 次数（车号严格仅取自 license_plate）"""
     hints: Dict[str, Any] = {"project_name": None, "license_plate": None, "pcd_seqs": [], "pcd_count": 0}
     seq_set = set()
     for _, _, files in os.walk(abs_log_dir):
         for fname in files:
             m_pt = _RE_PCD_PROTOTXT_META.search(fname)
-            if m_pt:
-                if not hints["project_name"]:
-                    hints["project_name"] = m_pt.group(1)
-                if not hints["license_plate"]:
-                    hints["license_plate"] = m_pt.group(2)
+            if m_pt and not hints["project_name"]:
+                hints["project_name"] = m_pt.group(1)
             if fname.lower().endswith(".pcd") and "sync" not in fname.lower():
                 hints["pcd_count"] += 1
-                if not hints["license_plate"]:
-                    m_pl = _RE_PCD_PLATE.search(fname)
-                    if m_pl:
-                        hints["license_plate"] = m_pl.group(1)
                 m_sq = _RE_PCD_SEQ.search(fname)
                 if m_sq:
                     seq_set.add(int(m_sq.group(1)))
