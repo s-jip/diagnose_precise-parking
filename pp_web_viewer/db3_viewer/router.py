@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel
 
 from .decoder import (
@@ -16,7 +16,9 @@ from .decoder import (
 )
 
 APP_ROOT = Path(__file__).resolve().parent.parent
-DB3_ROOT = (APP_ROOT / "workspace" / ".db3").resolve()
+DB3_DIR_NAME = "-db3"
+WORKSPACE_ROOT = (APP_ROOT / "workspace").resolve()
+DB3_ROOT = (WORKSPACE_ROOT / DB3_DIR_NAME).resolve()
 
 router = APIRouter(prefix="/api/db3", tags=["db3_viewer"])
 
@@ -26,25 +28,46 @@ def _ensure_db3_root() -> Path:
     return DB3_ROOT
 
 
-def _is_under_db3_root(p: Path) -> bool:
+def _is_under_dir(p: Path, root: Path) -> bool:
     abs_p = os.path.abspath(str(p))
-    abs_root = os.path.abspath(str(DB3_ROOT))
+    abs_root = os.path.abspath(str(root))
     try:
         return os.path.commonpath([abs_p, abs_root]) == abs_root
     except ValueError:
         return False
 
 
+def _is_valid_issue_dir(log_dir: str) -> Optional[Path]:
+    raw = (log_dir or "").strip()
+    if not raw or not os.path.isdir(raw):
+        return None
+    p = Path(raw).resolve()
+    if not _is_under_dir(p, WORKSPACE_ROOT) or p == WORKSPACE_ROOT:
+        return None
+    tmp_root = (WORKSPACE_ROOT / "_tmp").resolve()
+    if _is_under_dir(p, tmp_root):
+        return None
+    return p
+
+
+def _resolve_target_db3_dir(log_dir: str) -> Path:
+    issue_dir = _is_valid_issue_dir(log_dir)
+    if issue_dir is not None:
+        target = issue_dir / DB3_DIR_NAME
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    return _ensure_db3_root()
+
+
 def _validate_db3_path(db3_path: str) -> str:
-    _ensure_db3_root()
     raw = (db3_path or "").strip()
     if not raw:
         raise HTTPException(status_code=400, detail="缺少 db3_path 参数")
     p = Path(raw)
     if not p.is_absolute():
         p = DB3_ROOT / raw
-    if not _is_under_db3_root(p):
-        raise HTTPException(status_code=403, detail="仅允许访问 workspace/.db3 目录内的文件或软链接")
+    if not _is_under_dir(p, WORKSPACE_ROOT):
+        raise HTTPException(status_code=403, detail="仅允许访问 workspace 目录内的 .db3 文件")
     if not os.path.isfile(str(p)) or not str(p).lower().endswith(".db3"):
         raise HTTPException(status_code=404, detail=f".db3 文件不存在: {p}")
     return os.path.abspath(str(p))
@@ -69,6 +92,52 @@ def _safe_filename(name: str) -> str:
 
 class LinkLocalRequest(BaseModel):
     source_path: str
+
+
+@router.get("/for_dir")
+def list_db3_for_dir(log_dir: str = Query("")):
+    """查询指定日志单号目录下的 .db3 子目录文件（仅扫描 workspace/<项目>/<车号>/<日期>/<单号>/.db3）。"""
+    issue_dir = _is_valid_issue_dir(log_dir)
+    if issue_dir is None:
+        return {"db3_dir": "", "files": []}
+
+    db3_dir = issue_dir / DB3_DIR_NAME
+    if not db3_dir.is_dir():
+        legacy_dir = issue_dir / ".db3"
+        if legacy_dir.is_dir():
+            db3_dir = legacy_dir
+        else:
+            return {"db3_dir": str(db3_dir), "files": []}
+
+    items: List[Dict[str, Any]] = []
+    for fn in sorted(os.listdir(str(db3_dir))):
+        if not fn.lower().endswith(".db3"):
+            continue
+        full = os.path.join(str(db3_dir), fn)
+        if not os.path.isfile(full):
+            continue
+        try:
+            st = os.stat(full)
+            size_mb = round(st.st_size / (1024 * 1024), 1)
+            mtime_ts = st.st_mtime
+        except OSError:
+            size_mb = 0.0
+            mtime_ts = 0.0
+        low = fn.lower()
+        priority = 0 if "merge_sensor" in low else (1 if "sensor" in low else 2)
+        items.append({
+            "name": fn,
+            "path": os.path.abspath(full),
+            "size_mb": size_mb,
+            "_priority": priority,
+            "_mtime": mtime_ts,
+        })
+
+    items.sort(key=lambda x: (x["_priority"], -x["_mtime"], x["name"]))
+    for it in items:
+        it.pop("_priority", None)
+        it.pop("_mtime", None)
+    return {"db3_dir": str(db3_dir), "files": items}
 
 
 @router.get("/files")
@@ -109,28 +178,32 @@ def list_db3_files():
 
 
 @router.post("/upload")
-async def upload_db3(file: UploadFile = File(...)):
-    _ensure_db3_root()
+async def upload_db3(file: UploadFile = File(...), log_dir: str = Form("")):
+    """流式上传 .db3 到当前日志单号目录/.db3（未加载单号时回退 workspace/.db3）。"""
+    target_dir = _resolve_target_db3_dir(log_dir)
     fname = _safe_filename(file.filename or "upload.db3")
-    dst = DB3_ROOT / fname
-    if dst.exists() or dst.is_symlink():
-        ts = datetime.now().strftime("%H%M%S")
-        dst = DB3_ROOT / f"{dst.stem}_{ts}.db3"
+    dst = target_dir / fname
+    tmp_part = target_dir / f".{fname}.{os.getpid()}.part"
     try:
-        with open(str(dst), "wb") as out:
+        with open(str(tmp_part), "wb") as out:
             while True:
                 chunk = await file.read(4 * 1024 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
+        os.replace(str(tmp_part), str(dst))
     except Exception as e:
         try:
-            if dst.exists():
-                dst.unlink()
+            if tmp_part.exists():
+                tmp_part.unlink()
         except OSError:
             pass
         raise HTTPException(status_code=500, detail=f"上传 .db3 失败: {e}")
-    return {"path": os.path.abspath(str(dst)), "name": dst.name}
+    return {
+        "path": os.path.abspath(str(dst)),
+        "name": dst.name,
+        "rel_path": os.path.relpath(str(dst), str(WORKSPACE_ROOT)),
+    }
 
 
 @router.post("/link_local")
@@ -167,16 +240,6 @@ def link_local_db3(req: LinkLocalRequest):
         linked.append({"name": dst.name, "path": os.path.abspath(str(dst))})
 
     return {"linked": linked, "count": len(linked)}
-
-
-@router.delete("/file")
-def delete_db3_file(path: str = Query(...)):
-    abs_p = _validate_db3_path(path)
-    try:
-        os.unlink(abs_p)
-    except OSError as e:
-        raise HTTPException(status_code=500, detail=f"删除失败: {e}")
-    return {"deleted": abs_p}
 
 
 @router.get("/info")

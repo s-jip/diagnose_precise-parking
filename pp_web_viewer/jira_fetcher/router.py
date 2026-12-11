@@ -28,8 +28,11 @@ class JiraFetchRequest(BaseModel):
 
 class JiraDownloadRequest(BaseModel):
     jira_id: str = Field(..., min_length=1)
-    file_url: str = Field(..., min_length=1)
-    filename: str = Field(..., min_length=1)
+    file_url: str = Field(default="", description="日志压缩包 URL，可为空表示不下载日志包")
+    filename: str = Field(default="", description="日志压缩包文件名")
+    db3_url: str = Field(default="", description=".db3 数据包 URL，可为空表示不下载 .db3")
+    db3_filename: str = Field(default="", description=".db3 数据包文件名")
+    target_log_dir: str = Field(default="", description="当前已加载日志目录，仅补下 .db3 时用于定位落盘目录")
     auto_extract: bool = Field(default=True, description="下载后自动解压压缩包")
     project_name: str = Field(default="", description="项目名称/项目号")
     vehicle: str = Field(default="", description="车号")
@@ -64,6 +67,9 @@ async def fetch_jira_issue(req: JiraFetchRequest):
 
 @router.post("/download")
 def start_jira_download(req: JiraDownloadRequest):
+    if not (req.file_url or "").strip() and not (req.db3_url or "").strip():
+        raise HTTPException(status_code=400, detail="请至少选择一个日志压缩包或 .db3 文件")
+
     job_id = uuid.uuid4().hex[:12]
     with _JOBS_LOCK:
         _DOWNLOAD_JOBS[job_id] = {
@@ -88,6 +94,9 @@ def start_jira_download(req: JiraDownloadRequest):
                 jira_id=req.jira_id,
                 file_url=req.file_url,
                 filename=req.filename,
+                db3_url=req.db3_url,
+                db3_filename=req.db3_filename,
+                target_log_dir=req.target_log_dir,
                 auto_extract=req.auto_extract,
                 project_name=req.project_name,
                 vehicle=req.vehicle,

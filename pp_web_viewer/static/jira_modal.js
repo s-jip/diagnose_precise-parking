@@ -49,15 +49,22 @@
     }
   }
 
+  function updateDownloadBtnState() {
+    const btnDlLoad = document.getElementById("btnJiraDownloadLoad");
+    if (!btnDlLoad) return;
+    const hasLog = !!getSelectedJiraFile();
+    const hasDb3 = !!getSelectedDb3File();
+    btnDlLoad.disabled = jiraState.downloading || (!hasLog && !hasDb3);
+  }
+
   function renderFileDropdown() {
     const sel = document.getElementById("jiraFileSelect");
     const onlyLog = document.getElementById("jiraOnlyLogChk").checked;
     const countTip = document.getElementById("jiraFileCountTip");
-    const btnDlLoad = document.getElementById("btnJiraDownloadLoad");
 
     if (!jiraState.issue || !Array.isArray(jiraState.issue.files)) {
       sel.innerHTML = `<option value="">-- 请先查询问题单 --</option>`;
-      btnDlLoad.disabled = true;
+      updateDownloadBtnState();
       return;
     }
 
@@ -72,21 +79,69 @@
       : `显示全部文件 ${shown.length} 个`;
 
     if (!shown.length) {
-      sel.innerHTML = `<option value="">-- 未匹配到符合条件的文件（可取消勾选查看全部） --</option>`;
-      btnDlLoad.disabled = true;
+      sel.innerHTML = `<option value="">[空]（未匹配到符合条件的日志包，可取消勾选查看全部）</option>`;
+    } else {
+      const opts = shown.map((f, idx) => {
+        const tag = f.is_log_archive ? "[LOG压缩包] " : (f.is_archive ? "[压缩包] " : "[文件] ");
+        return `<option value="${idx}" data-url="${escHtml(f.url)}" data-name="${escHtml(f.filename)}">${escHtml(tag + f.filename)}</option>`;
+      });
+      opts.push(`<option value="">[空]（不下载日志包，仅下载下方 .db3）</option>`);
+      sel.innerHTML = opts.join("");
+    }
+    sel.onchange = updateDownloadBtnState;
+    updateDownloadBtnState();
+  }
+
+  function renderDb3Dropdown() {
+    const sel = document.getElementById("jiraDb3Select");
+    const tip = document.getElementById("jiraDb3CountTip");
+    if (!sel) return;
+
+    if (!jiraState.issue || !Array.isArray(jiraState.issue.files)) {
+      sel.innerHTML = `<option value="">[空]（不下载 .db3）</option>`;
+      if (tip) tip.textContent = "";
+      updateDownloadBtnState();
       return;
     }
 
-    sel.innerHTML = shown.map((f, idx) => {
-      const tag = f.is_log_archive ? "[LOG压缩包] " : (f.is_archive ? "[压缩包] " : "[文件] ");
-      return `<option value="${idx}" data-url="${escHtml(f.url)}" data-name="${escHtml(f.filename)}">${escHtml(tag + f.filename)}</option>`;
-    }).join("");
+    const db3Files = jiraState.issue.files
+      .filter(f => (f.filename || "").toLowerCase().endsWith(".db3"))
+      .slice()
+      .sort((a, b) => {
+        const score = (n) => {
+          const low = (n || "").toLowerCase();
+          if (low.includes("merge_sensor")) return 0;
+          if (low.includes("sensor")) return 1;
+          if (low.includes("merge_normal")) return 2;
+          return 3;
+        };
+        const sa = score(a.filename), sb = score(b.filename);
+        return sa !== sb ? sa - sb : (a.filename || "").localeCompare(b.filename || "");
+      });
 
-    btnDlLoad.disabled = false;
+    if (tip) {
+      tip.textContent = db3Files.length ? `共发现 ${db3Files.length} 个 .db3 文件` : "本单未发现 .db3 文件";
+    }
+
+    const opts = [`<option value="">[空]（不下载 .db3）</option>`];
+    db3Files.forEach((f, idx) => {
+      opts.push(`<option value="${idx}" data-url="${escHtml(f.url)}" data-name="${escHtml(f.filename)}">[DB3] ${escHtml(f.filename)}</option>`);
+    });
+    sel.innerHTML = opts.join("");
+    sel.onchange = updateDownloadBtnState;
+    updateDownloadBtnState();
   }
 
   function getSelectedJiraFile() {
     const sel = document.getElementById("jiraFileSelect");
+    if (!sel || sel.selectedIndex < 0) return null;
+    const opt = sel.options[sel.selectedIndex];
+    if (!opt || !opt.dataset.url) return null;
+    return { url: opt.dataset.url, filename: opt.dataset.name };
+  }
+
+  function getSelectedDb3File() {
+    const sel = document.getElementById("jiraDb3Select");
     if (!sel || sel.selectedIndex < 0) return null;
     const opt = sel.options[sel.selectedIndex];
     if (!opt || !opt.dataset.url) return null;
@@ -130,6 +185,7 @@
       document.getElementById("jiraSelectWrap").style.display = "flex";
       document.getElementById("btnJiraSyncAi").style.display = "";
       renderFileDropdown();
+      renderDb3Dropdown();
     } catch (e) {
       showJiraError(e.message || String(e));
     } finally {
@@ -140,19 +196,20 @@
 
   async function downloadAndLoadSelected() {
     const file = getSelectedJiraFile();
-    if (!file || !jiraState.issue || jiraState.downloading) return;
+    const db3File = getSelectedDb3File();
+    if ((!file && !db3File) || !jiraState.issue || jiraState.downloading) return;
 
     const progWrap = document.getElementById("jiraProgressWrap");
     const progMsg = document.getElementById("jiraProgressMsg");
     const progFill = document.getElementById("jiraProgressFill");
     const progSub = document.getElementById("jiraProgressSub");
-    const btnDl = document.getElementById("btnJiraDownloadLoad");
 
+    const taskDesc = [file && file.filename, db3File && db3File.filename].filter(Boolean).join(" + ");
     showJiraError("");
     jiraState.downloading = true;
-    btnDl.disabled = true;
+    updateDownloadBtnState();
     progWrap.style.display = "block";
-    progMsg.textContent = `正在提交下载任务: ${file.filename}`;
+    progMsg.textContent = `正在提交下载任务: ${taskDesc}`;
     progFill.style.width = "5%";
     progSub.textContent = "";
 
@@ -162,8 +219,11 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           jira_id: jiraState.issue.jira_id,
-          file_url: file.url,
-          filename: file.filename,
+          file_url: file ? file.url : "",
+          filename: file ? file.filename : "",
+          db3_url: db3File ? db3File.url : "",
+          db3_filename: db3File ? db3File.filename : "",
+          target_log_dir: (document.getElementById("logDir")?.value || "").trim(),
           auto_extract: true,
           project_name: jiraState.issue.project_name || "",
           vehicle: jiraState.issue.vehicle || "",
@@ -192,9 +252,18 @@
             clearInterval(jiraState.pollTimer);
             jiraState.pollTimer = null;
             jiraState.downloading = false;
-            btnDl.disabled = false;
+            updateDownloadBtnState();
+
             const logDir = st.result && st.result.log_dir;
-            progMsg.textContent = `已归档并自动解析: ${logDir}`;
+            const db3Path = st.result && st.result.db3_path;
+            const doneParts = [];
+            if (logDir) doneParts.push(`日志已归档: ${logDir}`);
+            if (db3Path) doneParts.push(`.db3 已存入: workspace/${st.result.db3_rel_path || st.result.db3_filename}`);
+            progMsg.textContent = doneParts.join(" | ") || "下载完成";
+
+            if (db3Path && window.Db3Player && typeof window.Db3Player.refreshAndSelect === "function") {
+              window.Db3Player.refreshAndSelect(db3Path, !logDir);
+            }
             if (logDir) {
               closeJiraModal();
               if (typeof chooseAndLoadDir === "function") {
@@ -204,25 +273,27 @@
                 if (logInputEl) logInputEl.value = logDir;
                 if (typeof loadLogs === "function") loadLogs();
               }
+            } else if (db3Path) {
+              closeJiraModal();
             }
           } else if (st.status === "error") {
             clearInterval(jiraState.pollTimer);
             jiraState.pollTimer = null;
             jiraState.downloading = false;
-            btnDl.disabled = false;
+            updateDownloadBtnState();
             showJiraError(st.error || "下载失败");
           }
         } catch (err) {
           clearInterval(jiraState.pollTimer);
           jiraState.pollTimer = null;
           jiraState.downloading = false;
-          btnDl.disabled = false;
+          updateDownloadBtnState();
           showJiraError("查询下载进度失败: " + (err.message || err));
         }
       }, 600);
     } catch (e) {
       jiraState.downloading = false;
-      btnDl.disabled = false;
+      updateDownloadBtnState();
       showJiraError(e.message || String(e));
     }
   }
@@ -295,6 +366,14 @@
             </div>
             <select id="jiraFileSelect"></select>
             <div id="jiraFileCountTip" style="font-size:11.5px;color:#64748b"></div>
+
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;padding-top:8px;border-top:1px dashed #cbd5e1">
+              <strong style="font-size:12.5px">选择要下载的 .db3 数据包（可选，存入当前单号目录/-db3）：</strong>
+              <span id="jiraDb3CountTip" style="font-size:11.5px;color:#64748b"></span>
+            </div>
+            <select id="jiraDb3Select">
+              <option value="">[空]（不下载 .db3）</option>
+            </select>
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:4px;border-top:1px solid #e2e8f0">

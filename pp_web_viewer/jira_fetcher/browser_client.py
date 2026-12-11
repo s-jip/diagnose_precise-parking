@@ -789,10 +789,107 @@ def get_or_fetch_jira_meta_sync(log_dir: str, jira_id: str) -> Dict[str, Any]:
     return meta
 
 
+def _download_url_to_path(
+    detail_url: str,
+    norm_jid: str,
+    file_url: str,
+    orig_filename: str,
+    dest_path: Path,
+    cfg: Dict[str, Any],
+    emit: Callable[[Dict[str, Any]], None],
+    label_prefix: str = "",
+) -> int:
+    """复用登录态流式下载单个文件到 dest_path（支持 JSON 报错识别与 Playwright 兜底）。"""
+    disp_name = dest_path.name.removesuffix(".part") if hasattr(str, "removesuffix") else re.sub(r"\.part$", "", dest_path.name)
+    emit({
+        "status": "downloading",
+        "downloaded_bytes": 0,
+        "total_bytes": 0,
+        "percent": 0,
+        "message": f"{label_prefix}开始下载 {disp_name}...",
+    })
+
+    need_pw_fallback = False
+    server_err_msg = ""
+    sess = _build_requests_session_from_storage(
+        verify_ssl=bool(cfg.get("verify_ssl", False)),
+        referer=detail_url,
+    )
+    try:
+        with sess.get(file_url, stream=True, timeout=(20, 1200), allow_redirects=True) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+            if resp.status_code >= 400 or any(t in ctype for t in ("text/html", "application/json", "text/plain")):
+                preview = b""
+                for chunk in resp.iter_content(chunk_size=4096):
+                    preview = chunk
+                    break
+                server_err_msg = _extract_json_error(preview)
+                need_pw_fallback = True
+            else:
+                total = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                last_report = 0.0
+                with open(str(dest_path), "wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1024 * 512):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        now = time.time()
+                        if now - last_report >= 0.3:
+                            last_report = now
+                            pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
+                            emit({
+                                "status": "downloading",
+                                "downloaded_bytes": downloaded,
+                                "total_bytes": total,
+                                "percent": pct,
+                                "message": f"{label_prefix}正在下载 {disp_name}...",
+                            })
+                if dest_path.is_file() and dest_path.stat().st_size < 4096:
+                    j_err = _extract_json_error(dest_path.read_bytes())
+                    if j_err:
+                        server_err_msg = j_err
+                        dest_path.unlink()
+                        need_pw_fallback = True
+    except Exception as exc:
+        server_err_msg = server_err_msg or str(exc)
+        need_pw_fallback = True
+
+    if need_pw_fallback:
+        emit({
+            "status": "downloading",
+            "percent": 0,
+            "message": f"{label_prefix}直链下载受限，正在通过原问题单页面模拟点击下载 {disp_name}...",
+        })
+        try:
+            size = _download_via_playwright_fallback(detail_url, norm_jid, file_url, orig_filename, dest_path, cfg)
+            emit({"status": "downloading", "downloaded_bytes": size, "total_bytes": size, "percent": 100})
+        except Exception as pw_exc:
+            detail = server_err_msg or str(pw_exc)
+            raise RuntimeError(
+                f"下载失败（{detail}）。请先在原问题单页面确认 {disp_name} 是否还能正常下载。"
+            )
+
+    if not dest_path.is_file() or dest_path.stat().st_size == 0:
+        raise RuntimeError(f"文件 {disp_name} 下载失败或下载到的文件为空。")
+
+    if dest_path.stat().st_size < 4096:
+        j_err = _extract_json_error(dest_path.read_bytes())
+        if j_err:
+            dest_path.unlink()
+            raise RuntimeError(f"远端数据中台返回错误: {j_err}")
+
+    return dest_path.stat().st_size
+
+
 def download_jira_file_sync(
     jira_id: str,
-    file_url: str,
-    filename: str,
+    file_url: str = "",
+    filename: str = "",
+    db3_url: str = "",
+    db3_filename: str = "",
+    target_log_dir: str = "",
     auto_extract: bool = True,
     project_name: str = "",
     vehicle: str = "",
@@ -800,141 +897,173 @@ def download_jira_file_sync(
     title: str = "",
     progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
+    file_url = (file_url or "").strip()
+    db3_url = (db3_url or "").strip()
+    if not file_url and not db3_url:
+        raise ValueError("请至少选择一个日志压缩包或 .db3 文件")
+
     cfg = load_auth_config()
     norm_jid = normalize_jira_id(jira_id) or "jira"
     detail_url = DETAIL_URL_TEMPLATE.format(jira_id=norm_jid)
-    safe_fname = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(filename or "log_archive.tar.gz"))
-    if not safe_fname:
-        safe_fname = "log_archive.tar.gz"
-
-    staging_dir = create_staging_dir(prefix="jira")
-    archive_path = staging_dir / safe_fname
+    both = bool(file_url and db3_url)
 
     def _emit(payload: Dict[str, Any]) -> None:
         if progress_cb:
             progress_cb(payload)
 
-    try:
-        _emit({"status": "downloading", "downloaded_bytes": 0, "total_bytes": 0, "percent": 0, "message": f"开始下载 {safe_fname}..."})
+    result: Dict[str, Any] = {
+        "log_dir": "",
+        "project_name": "",
+        "vehicle": "",
+        "date": "",
+        "jira_id": norm_jid,
+        "archive_path": "",
+        "filename": "",
+        "size_bytes": 0,
+        "extracted": False,
+        "db3_path": "",
+        "db3_filename": "",
+        "db3_size_bytes": 0,
+    }
 
-        need_pw_fallback = False
-        server_err_msg = ""
-        sess = _build_requests_session_from_storage(
-            verify_ssl=bool(cfg.get("verify_ssl", False)),
-            referer=detail_url,
-        )
+    # 1. 下载并归档日志压缩包（若选中）
+    if file_url:
+        safe_fname = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(filename or "log_archive.tar.gz"))
+        if not safe_fname:
+            safe_fname = "log_archive.tar.gz"
+        staging_dir = create_staging_dir(prefix="jira")
+        archive_path = staging_dir / safe_fname
+        prefix = "[1/2 日志] " if both else ""
+
         try:
-            with sess.get(file_url, stream=True, timeout=(20, 600), allow_redirects=True) as resp:
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-                if resp.status_code >= 400 or any(t in ctype for t in ("text/html", "application/json", "text/plain")):
-                    preview = b""
-                    for chunk in resp.iter_content(chunk_size=4096):
-                        preview = chunk
-                        break
-                    server_err_msg = _extract_json_error(preview)
-                    need_pw_fallback = True
-                else:
-                    total = int(resp.headers.get("Content-Length") or 0)
-                    downloaded = 0
-                    last_report = 0.0
-                    with open(str(archive_path), "wb") as f:
-                        for chunk in resp.iter_content(chunk_size=1024 * 256):
-                            if not chunk:
-                                continue
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                            now = time.time()
-                            if now - last_report >= 0.3:
-                                last_report = now
-                                pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
-                                _emit({
-                                    "status": "downloading",
-                                    "downloaded_bytes": downloaded,
-                                    "total_bytes": total,
-                                    "percent": pct,
-                                    "message": f"正在下载 {safe_fname}...",
-                                })
-                    if archive_path.is_file() and archive_path.stat().st_size < 4096:
-                        j_err = _extract_json_error(archive_path.read_bytes())
-                        if j_err:
-                            server_err_msg = j_err
-                            archive_path.unlink()
-                            need_pw_fallback = True
-        except Exception as exc:
-            server_err_msg = server_err_msg or str(exc)
-            need_pw_fallback = True
+            size_bytes = _download_url_to_path(
+                detail_url=detail_url,
+                norm_jid=norm_jid,
+                file_url=file_url,
+                orig_filename=filename,
+                dest_path=archive_path,
+                cfg=cfg,
+                emit=_emit,
+                label_prefix=prefix,
+            )
 
-        if need_pw_fallback:
-            _emit({"status": "downloading", "percent": 0, "message": "直链下载受限，正在通过原问题单页面模拟点击下载..."})
+            extracted = False
+            if auto_extract:
+                _emit({"status": "extracting", "percent": 100, "message": f"{prefix}正在解压并归档 {safe_fname}..."})
+                extracted = _safe_extract_archive(archive_path, staging_dir)
+                if extracted and archive_path.is_file():
+                    try:
+                        archive_path.unlink()
+                    except OSError:
+                        pass
+
+            hints = "\n".join([file_url, filename, title, vehicle])
+            archived = finalize_workspace_dir(
+                staging_dir=staging_dir,
+                project_name=project_name,
+                vehicle=vehicle,
+                date_str=occur_time,
+                jira_id=norm_jid,
+                extra_hints=hints,
+            )
+
+            save_jira_meta(
+                Path(archived["log_dir"]),
+                {
+                    "jira_id": norm_jid,
+                    "title": _clean_issue_title(title),
+                    "project_name": project_name or archived.get("project_name", ""),
+                    "vehicle": vehicle or archived.get("vehicle", ""),
+                    "occur_time": occur_time,
+                    "detail_url": detail_url,
+                },
+            )
+
+            result.update({
+                "log_dir": archived["log_dir"],
+                "project_name": archived["project_name"],
+                "vehicle": archived["vehicle"],
+                "date": archived["date"],
+                "jira_id": archived["jira_id"],
+                "archive_path": "" if extracted else str(Path(archived["log_dir"]) / safe_fname),
+                "filename": safe_fname,
+                "size_bytes": size_bytes,
+                "extracted": extracted,
+            })
+        except Exception:
+            import shutil as _shutil
+            _shutil.rmtree(str(staging_dir), ignore_errors=True)
+            raise
+
+    # 2. 下载 .db3 数据包存入当前日志单号目录: workspace/项目名称/车号/日期/单号/.db3
+    if db3_url:
+        workspace_root = (Path(__file__).resolve().parent.parent / "workspace").resolve()
+        tmp_root = (workspace_root / "_tmp").resolve()
+
+        def _is_valid_ws_dir(raw_p: str) -> Optional[Path]:
+            if not raw_p or not os.path.isdir(raw_p):
+                return None
+            rp = Path(raw_p).resolve()
             try:
-                size = _download_via_playwright_fallback(detail_url, norm_jid, file_url, filename, archive_path, cfg)
-                _emit({"status": "downloading", "downloaded_bytes": size, "total_bytes": size, "percent": 100})
-            except Exception as pw_exc:
-                detail = server_err_msg or str(pw_exc)
-                raise RuntimeError(
-                    f"下载失败（{detail}）。请先在原问题单页面确认该压缩包是否还能正常下载。"
-                )
+                in_ws = os.path.commonpath([str(rp), str(workspace_root)]) == str(workspace_root)
+                in_tmp = os.path.commonpath([str(rp), str(tmp_root)]) == str(tmp_root)
+            except ValueError:
+                return None
+            if not in_ws or in_tmp or rp == workspace_root:
+                return None
+            return rp
 
-        if not archive_path.is_file() or archive_path.stat().st_size == 0:
-            raise RuntimeError("文件下载失败或下载到的文件为空。")
+        issue_dir: Optional[Path] = _is_valid_ws_dir(result.get("log_dir", ""))
+        if issue_dir is None:
+            cur_dir = _is_valid_ws_dir(target_log_dir)
+            if cur_dir is not None and norm_jid and norm_jid.lower() in cur_dir.name.lower():
+                issue_dir = cur_dir
+        if issue_dir is None and norm_jid:
+            matched = [
+                p for p in workspace_root.glob(f"*/*/*/{norm_jid}*")
+                if p.is_dir() and "_tmp" not in p.parts
+            ]
+            if matched:
+                issue_dir = max(matched, key=lambda p: p.stat().st_mtime)
+        if issue_dir is None:
+            issue_dir = _is_valid_ws_dir(target_log_dir)
 
-        if archive_path.stat().st_size < 4096:
-            j_err = _extract_json_error(archive_path.read_bytes())
-            if j_err:
-                archive_path.unlink()
-                raise RuntimeError(f"远端数据中台返回错误: {j_err}")
+        db3_root = (issue_dir / "-db3") if issue_dir is not None else (workspace_root / "-db3")
+        db3_root.mkdir(parents=True, exist_ok=True)
+        safe_db3 = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(db3_filename or f"{norm_jid}.db3"))
+        if not safe_db3.lower().endswith(".db3"):
+            safe_db3 += ".db3"
 
-        size_bytes = archive_path.stat().st_size
-        extracted = False
-        if auto_extract:
-            _emit({"status": "extracting", "percent": 100, "message": f"正在解压并归档 {safe_fname}..."})
-            extracted = _safe_extract_archive(archive_path, staging_dir)
-            if extracted and archive_path.is_file():
-                   try:
-                       archive_path.unlink()
-                   except OSError:
-                       pass
+        tmp_part = db3_root / f".{safe_db3}.{os.getpid()}.part"
+        final_db3 = db3_root / safe_db3
+        prefix = "[2/2 DB3] " if both else ""
+        try:
+            db3_size = _download_url_to_path(
+                detail_url=detail_url,
+                norm_jid=norm_jid,
+                file_url=db3_url,
+                orig_filename=db3_filename,
+                dest_path=tmp_part,
+                cfg=cfg,
+                emit=_emit,
+                label_prefix=prefix,
+            )
+            os.replace(str(tmp_part), str(final_db3))
+            result.update({
+                "db3_path": os.path.abspath(str(final_db3)),
+                "db3_rel_path": os.path.relpath(str(final_db3), str(workspace_root)),
+                "db3_filename": safe_db3,
+                "db3_size_bytes": db3_size,
+            })
+        except Exception:
+            if tmp_part.is_file():
+                try:
+                    tmp_part.unlink()
+                except OSError:
+                    pass
+            raise
 
-        # 按统一规则归档到 workspace/项目名称/车号/日期/问题单号
-        hints = "\n".join([file_url, filename, title, vehicle])
-        archived = finalize_workspace_dir(
-            staging_dir=staging_dir,
-            project_name=project_name,
-            vehicle=vehicle,
-            date_str=occur_time,
-            jira_id=norm_jid,
-            extra_hints=hints,
-        )
-
-        # 持久化问题单描述到目录内，后续重新打开无需再次抓取
-        save_jira_meta(
-            Path(archived["log_dir"]),
-            {
-                "jira_id": norm_jid,
-                "title": _clean_issue_title(title),
-                "project_name": project_name or archived.get("project_name", ""),
-                "vehicle": vehicle or archived.get("vehicle", ""),
-                "occur_time": occur_time,
-                "detail_url": detail_url,
-            },
-        )
-
-        return {
-            "log_dir": archived["log_dir"],
-            "project_name": archived["project_name"],
-            "vehicle": archived["vehicle"],
-            "date": archived["date"],
-            "jira_id": archived["jira_id"],
-            "archive_path": "" if extracted else str(Path(archived["log_dir"]) / safe_fname),
-            "filename": safe_fname,
-            "size_bytes": size_bytes,
-            "extracted": extracted,
-        }
-    except Exception:
-        # 下载或解压失败时清理临时目录
-        import shutil as _shutil
-        _shutil.rmtree(str(staging_dir), ignore_errors=True)
-        raise
+    return result
 
 
 def interactive_login_cli() -> None:

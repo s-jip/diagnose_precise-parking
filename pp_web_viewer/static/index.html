@@ -377,9 +377,12 @@
           当前位置: <strong id="modalCurrentPath">-</strong>
           <span id="modalCurrentBadge"></span>
         </div>
-        <div style="display:flex;gap:8px;flex-shrink:0">
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#334155;cursor:pointer;white-space:nowrap" title="同步加载当前目录 -db3 文件夹中的 .db3">
+            <input type="checkbox" id="curDirSyncDb3" />同步db3
+          </label>
           <button class="btn btn-sm btn-secondary" onclick="closeFolderModal()">取消</button>
-          <button class="btn btn-sm" onclick="chooseAndLoadDir(folderState.currentPath)">加载当前目录</button>
+          <button class="btn btn-sm" onclick="chooseAndLoadDir(folderState.currentPath, !!document.getElementById('curDirSyncDb3')?.checked)">加载当前目录</button>
         </div>
       </div>
     </div>
@@ -557,7 +560,7 @@
       return;
     }
 
-    listEl.innerHTML = subdirs.map(d => `
+    listEl.innerHTML = subdirs.map((d, idx) => `
       <div class="dir-item">
         <div class="dir-name" onclick="browseDir('${escapeJs(d.path)}')">
           <span>📁</span>
@@ -565,9 +568,14 @@
           ${d.has_csv ? `<span class="badge badge-ok">已解析 CSV</span>` : ""}
           <span style="color:#94a3b8;font-size:11px;margin-left:auto">${escapeHtml(d.mtime || "")}</span>
         </div>
-        <button class="btn btn-sm ${d.has_csv ? "btn-success" : "btn-outline"}" onclick="chooseAndLoadDir('${escapeJs(d.path)}')">
-          ${d.has_csv ? "直接加载" : "解析加载"}
-        </button>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <label style="display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:#334155;cursor:pointer;white-space:nowrap" title="同步加载该目录 -db3 文件夹中的 .db3">
+            <input type="checkbox" id="subSyncDb3_${idx}" />同步db3
+          </label>
+          <button class="btn btn-sm ${d.has_csv ? "btn-success" : "btn-outline"}" onclick="chooseAndLoadDir('${escapeJs(d.path)}', !!document.getElementById('subSyncDb3_${idx}')?.checked)">
+            ${d.has_csv ? "直接加载" : "解析加载"}
+          </button>
+        </div>
       </div>
     `).join("");
   }
@@ -652,10 +660,10 @@
             <div class="dir-path-sub">${escapeHtml(item.path)}</div>
           </div>
         </div>
-        <div style="display:flex;gap:6px;flex-shrink:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           ${item.exists === false
             ? `<button class="btn btn-sm btn-outline" disabled style="opacity:0.5;cursor:not-allowed">已失效</button>`
-            : `<button class="btn btn-sm btn-success" onclick="chooseAndLoadDir('${escapeJs(item.path)}')">直接加载</button>`}
+            : `<label style="display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:#334155;cursor:pointer;white-space:nowrap" title="同步加载该单号目录 -db3 文件夹中的 .db3"><input type="checkbox" id="histSyncDb3_${idx}" />同步db3</label><button class="btn btn-sm btn-success" onclick="chooseAndLoadDir('${escapeJs(item.path)}', !!document.getElementById('histSyncDb3_${idx}')?.checked)">直接加载</button>`}
           <button class="btn btn-sm btn-danger-outline" onclick="removeSingleHistory(${idx})">清除</button>
         </div>
       </div>
@@ -743,11 +751,16 @@
     renderQuickHistoryList();
   }
 
-  async function chooseAndLoadDir(dirPath) {
+  async function chooseAndLoadDir(dirPath, syncDb3) {
     if (!dirPath) return;
+    const curCb = document.getElementById("curDirSyncDb3");
+    if (curCb) curCb.checked = false;
     logInput.value = dirPath;
     closeFolderModal();
     await loadLogs();
+    if (typeof syncDb3 === "boolean" && window.Db3Player && typeof window.Db3Player.onLogDirLoaded === "function") {
+      window.Db3Player.onLogDirLoaded(dirPath, syncDb3);
+    }
   }
 
   function escapeJs(s) {
@@ -2404,8 +2417,8 @@
     }
   }
 </script>
-<script src="/static/ai_drawer.js"></script>
-<script src="/static/jira_modal.js"></script>
-<script src="/static/db3_player.js"></script>
+<script src="/static/ai_drawer.js?v=20261211"></script>
+<script src="/static/jira_modal.js?v=20261211"></script>
+<script src="/static/db3_player.js?v=20261211"></script>
 </body>
 </html>

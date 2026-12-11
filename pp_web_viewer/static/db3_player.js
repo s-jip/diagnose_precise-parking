@@ -28,18 +28,19 @@
 
   const state = {
     mounted: false,
-    files: [],
     bagInfo: null,
     db3Path: "",
+    syncedLogDir: "",
     selectedLidars: new Set(),
     camGroups: { bev: [], surround: [], fisheye: [] },
     camMode: "bev",
+    camCollapsed: true,
     enlargedCam: "",
     camBlobUrls: new Map(),
     odomSeries: [],
     curRelMs: 0,
     durationMs: 0,
-    lidarRangeMs: null, // [startMs, endMs]
+    lidarRangeMs: null,
     onlyLidarRange: false,
     playing: false,
     speed: 1.0,
@@ -65,7 +66,6 @@
     const style = document.createElement("style");
     style.id = "db3PlayerStyles";
     style.textContent = `
-      /* 与前 3 个彩色页签保持一致的视觉样式（翡翠绿主题） */
       #tab-db3 {
         background: #ecfdf5;
         color: #047857;
@@ -85,37 +85,36 @@
 
       #panel-db3 { flex-direction: column; height: 100%; overflow: hidden; background: #0b1120; color: #e2e8f0; }
       #panel-db3.active { display: flex !important; }
-      .db3-bar {
-        display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-        padding: 8px 12px; background: #111827; border-bottom: 1px solid #1f2937; font-size: 12px;
+      .db3-pane-head button.primary { background: #2563eb; border-color: #3b82f6; color: #ffffff; }
+      .db3-pane-head button.primary:hover { background: #1d4ed8; }
+      .db3-status {
+        flex: 1 1 0; min-width: 0;
+        color: #94a3b8; font-family: monospace; font-size: 11.5px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .db3-bar select, .db3-bar button {
-        background: #1e293b; color: #f1f5f9; border: 1px solid #334155;
-        border-radius: 5px; padding: 4px 9px; font-size: 12px; cursor: pointer;
-      }
-      .db3-bar button:hover { background: #334155; }
-      .db3-bar button.primary { background: #2563eb; border-color: #3b82f6; }
-      .db3-bar button.primary:hover { background: #1d4ed8; }
-      .db3-bar button.emerald { background: #059669; border-color: #10b981; }
-      .db3-bar button.emerald:hover { background: #047857; }
-      .db3-bar button.danger { background: #7f1d1d; border-color: #991b1b; }
-      .db3-bar .db3-status { margin-left: auto; color: #94a3b8; font-family: monospace; }
       .db3-main {
         flex: 1; min-height: 0; display: grid; grid-template-columns: 1.05fr 1.1fr; gap: 8px; padding: 8px;
         overflow: hidden;
+      }
+      .db3-main.cam-collapsed {
+        grid-template-columns: 1fr;
+      }
+      .db3-main.cam-collapsed #db3CamPane {
+        display: none;
       }
       .db3-pane {
         display: flex; flex-direction: column; min-height: 0; background: #0f172a;
         border: 1px solid #1e293b; border-radius: 6px; overflow: hidden;
       }
       .db3-pane-head {
-        display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; overflow: hidden;
         padding: 6px 10px; background: #1e293b; border-bottom: 1px solid #334155; font-size: 12px;
       }
-      .db3-pane-head strong { color: #f8fafc; margin-right: 4px; }
+      .db3-pane-head strong { color: #f8fafc; margin-right: 4px; flex-shrink: 0; white-space: nowrap; }
       .db3-pane-head button, .db3-pane-head select {
         background: #0f172a; color: #e2e8f0; border: 1px solid #475569;
         border-radius: 4px; padding: 3px 9px; font-size: 12px; cursor: pointer;
+        flex-shrink: 0; white-space: nowrap;
       }
       .db3-pane-head button:hover { background: #334155; }
       .db3-pane-head button.cam-mode-btn.active {
@@ -143,14 +142,9 @@
       .db3-lidar-notice {
         position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
         background: rgba(15, 23, 42, 0.9); border: 1px solid #334155; border-radius: 8px;
-        padding: 12px 16px; text-align: center; color: #e2e8f0; font-size: 12px;
-        display: none; flex-direction: column; align-items: center; gap: 8px; max-width: 85%;
+        padding: 10px 14px; text-align: center; color: #e2e8f0; font-size: 12px;
+        display: none; pointer-events: none; max-width: 85%; white-space: pre-line;
       }
-      .db3-lidar-notice button {
-        background: #059669; color: #fff; border: 1px solid #10b981;
-        border-radius: 5px; padding: 4px 12px; font-size: 12px; cursor: pointer;
-      }
-      .db3-lidar-notice button:hover { background: #047857; }
       .db3-cam-grid {
         flex: 1; min-height: 0; display: grid; gap: 6px; padding: 6px;
         grid-template-columns: repeat(3, 1fr); grid-auto-rows: minmax(0, 1fr); overflow: hidden;
@@ -194,6 +188,11 @@
       }
     `;
     document.head.appendChild(style);
+  }
+
+  function getCurrentLogDir() {
+    const el = document.getElementById("logDir");
+    return el ? (el.value || "").trim() : "";
   }
 
   function fmtBeijingFromEpochMs(epochMs) {
@@ -252,6 +251,79 @@
     state.camBlobUrls.clear();
   }
 
+  function setCamCollapsed(collapsed) {
+    state.camCollapsed = !!collapsed;
+    const main = document.getElementById("db3MainGrid");
+    const expandBtn = document.getElementById("db3BtnExpandCam");
+    if (main) main.classList.toggle("cam-collapsed", state.camCollapsed);
+    if (expandBtn) expandBtn.style.display = state.camCollapsed ? "inline-block" : "none";
+    renderLidarCanvas();
+    if (!state.camCollapsed && state.bagInfo) {
+      state.lastCamSig = "";
+      requestCameraFrame(state.curRelMs);
+    }
+  }
+
+  function resetPlayerView(statusText) {
+    stopPlay();
+    clearCamBlobUrls();
+    state.db3Path = "";
+    state.bagInfo = null;
+    state.selectedLidars = new Set();
+    state.camGroups = { bev: [], surround: [], fisheye: [] };
+    state.enlargedCam = "";
+    state.odomSeries = [];
+    state.curRelMs = 0;
+    state.durationMs = 0;
+    state.lidarRangeMs = null;
+    state.onlyLidarRange = false;
+    state.lastLidarSig = "";
+    state.lastCamSig = "";
+    state.latestClouds = [];
+
+    const lBox = document.getElementById("db3LidarChips");
+    if (lBox) lBox.innerHTML = "";
+
+    const grid = document.getElementById("db3CamGrid");
+    if (grid) {
+      grid.className = "db3-cam-grid cols-1";
+      grid.innerHTML = `<div class="db3-empty">当前单号目录暂无 .db3 文件，请点击「上传 .db3」或通过「拉取JIRA单」下载</div>`;
+    }
+
+    const bevBtn = document.getElementById("db3CamModeBev");
+    const surBtn = document.getElementById("db3CamModeSurround");
+    const fishBtn = document.getElementById("db3CamModeFisheye");
+    if (bevBtn) bevBtn.textContent = "BEV";
+    if (surBtn) surBtn.textContent = "周视";
+    if (fishBtn) fishBtn.textContent = "环视";
+
+    const bandEl = document.getElementById("db3LidarBand");
+    if (bandEl) bandEl.style.display = "none";
+    const notice = document.getElementById("db3LidarNotice");
+    if (notice) notice.style.display = "none";
+
+    const scrubber = document.getElementById("db3Scrubber");
+    if (scrubber) {
+      scrubber.max = "1000";
+      scrubber.value = "0";
+    }
+    const curLbl = document.getElementById("db3CurTimeLabel");
+    if (curLbl) curLbl.textContent = "0.0s";
+    const endLbl = document.getElementById("db3EndTimeLabel");
+    if (endLbl) endLbl.textContent = "0.0s";
+
+    const onlyChk = document.getElementById("db3OnlyLidarChk");
+    if (onlyChk) onlyChk.checked = false;
+
+    const tele = document.getElementById("db3Telemetry");
+    if (tele) {
+      tele.innerHTML = `<span>时间: --:--:--.---</span><span>车速: -- m/s</span><span>航向: --°</span><span>坐标: --</span>`;
+    }
+
+    setStatus(statusText || "未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）");
+    renderLidarCanvas();
+  }
+
   function mountUI() {
     if (state.mounted) return;
     const firstTab = document.querySelector(".tab");
@@ -276,21 +348,8 @@
     panel.className = "panel";
     panel.id = "panel-db3";
     panel.innerHTML = `
-      <div class="db3-bar">
-        <label style="color:#94a3b8">数据包 (workspace/.db3):</label>
-        <select id="db3FileSelect" style="min-width:250px;max-width:400px"></select>
-        <button type="button" id="db3BtnRefresh">刷新列表</button>
-        <button type="button" id="db3BtnUpload" class="primary">上传 .db3</button>
-        <input type="file" id="db3FileInput" accept=".db3" style="display:none" />
-        <button type="button" id="db3BtnLink">关联本地 .db3</button>
-        <button type="button" id="db3BtnJumpLidar" class="emerald" style="display:none">跳至点云有效段</button>
-        <button type="button" id="db3BtnAlignTask">对齐当前任务时间</button>
-        <button type="button" id="db3BtnDelete" class="danger">移除</button>
-        <span class="db3-status" id="db3StatusText">就绪（存放目录: workspace/.db3）</span>
-      </div>
-
-      <div class="db3-main">
-        <div class="db3-pane">
+      <div class="db3-main cam-collapsed" id="db3MainGrid">
+        <div class="db3-pane" id="db3LidarPane">
           <div class="db3-pane-head">
             <strong>3D 激光雷达点云</strong>
             <select id="db3ColorMode">
@@ -302,28 +361,32 @@
             <button type="button" id="db3View3D">3D高位</button>
             <button type="button" id="db3ViewChase">后跟视角</button>
             <button type="button" id="db3ViewReset">重置</button>
+            <button type="button" id="db3BtnUpload" class="primary">上传 .db3</button>
+            <input type="file" id="db3FileInput" accept=".db3" style="display:none" />
+            <span class="db3-status" id="db3StatusText" title="未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）">未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）</span>
+            <button type="button" id="db3BtnExpandCam" style="display:inline-block" title="展开摄像头同步画面">❮ 展开摄像头画面</button>
           </div>
           <div class="db3-topic-chips" id="db3LidarChips"></div>
           <div class="db3-canvas-wrap">
             <canvas id="db3LidarCanvas"></canvas>
             <div class="db3-lidar-notice" id="db3LidarNotice">
               <div id="db3LidarNoticeText">当前时刻无激光雷达数据</div>
-              <button type="button" id="db3NoticeJumpBtn">立即跳至点云有效段</button>
             </div>
             <div class="db3-canvas-hud" id="db3LidarHud">左键旋转 | 右键平移 | 滚轮缩放</div>
           </div>
         </div>
 
-        <div class="db3-pane">
+        <div class="db3-pane" id="db3CamPane">
           <div class="db3-pane-head">
             <strong>摄像头同步画面</strong>
             <button type="button" class="cam-mode-btn active" data-cam-mode="bev" id="db3CamModeBev">BEV</button>
             <button type="button" class="cam-mode-btn" data-cam-mode="surround" id="db3CamModeSurround">周视</button>
             <button type="button" class="cam-mode-btn" data-cam-mode="fisheye" id="db3CamModeFisheye">环视</button>
-            <span style="margin-left:auto;color:#94a3b8;font-size:11px">点击单画面可放大 / 还原</span>
+            <span style="margin-left:auto;color:#94a3b8;font-size:11px">点击单画面放大</span>
+            <button type="button" id="db3BtnCollapseCam" title="收起摄像头画面，放大3D点云">收起画面 ❯</button>
           </div>
           <div class="db3-cam-grid cols-1" id="db3CamGrid">
-            <div class="db3-empty">请在顶部选择、上传或关联本地 .db3 文件</div>
+            <div class="db3-empty">当前单号目录暂无 .db3 文件，请点击「上传 .db3」或通过「拉取JIRA单」下载</div>
           </div>
         </div>
       </div>
@@ -368,7 +431,10 @@
 
   function setStatus(msg) {
     const el = document.getElementById("db3StatusText");
-    if (el) el.textContent = msg;
+    if (el) {
+      el.textContent = msg;
+      el.title = msg;
+    }
   }
 
   function setCamMode(mode) {
@@ -382,20 +448,13 @@
     requestCameraFrame(state.curRelMs);
   }
 
-  function jumpToLidarStart() {
-    if (!state.lidarRangeMs) return;
-    seekToMs(state.lidarRangeMs[0]);
-  }
-
   function bindEvents() {
-    document.getElementById("db3BtnRefresh").onclick = () => refreshFileList(false);
-    document.getElementById("db3FileSelect").onchange = (e) => {
-      if (e.target.value) loadBag(e.target.value);
-    };
-
     document.querySelectorAll("#panel-db3 .cam-mode-btn").forEach((btn) => {
       btn.onclick = () => setCamMode(btn.dataset.camMode);
     });
+
+    document.getElementById("db3BtnCollapseCam").onclick = () => setCamCollapsed(true);
+    document.getElementById("db3BtnExpandCam").onclick = () => setCamCollapsed(false);
 
     const fileInput = document.getElementById("db3FileInput");
     document.getElementById("db3BtnUpload").onclick = () => fileInput.click();
@@ -403,63 +462,22 @@
       const f = fileInput.files && fileInput.files[0];
       if (!f) return;
       fileInput.value = "";
-      setStatus(`正在上传 ${f.name} 到 workspace/.db3 ...`);
+      const curLogDir = getCurrentLogDir();
+      setStatus(`正在上传 ${f.name} ...`);
       try {
         const fd = new FormData();
         fd.append("file", f);
+        fd.append("log_dir", curLogDir);
         const res = await fetch("/api/db3/upload", { method: "POST", body: fd });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || res.statusText);
-        setStatus(`上传完成: ${data.name}`);
-        await refreshFileList(false, data.path);
+        state.syncedLogDir = curLogDir;
+        await loadBag(data.path);
       } catch (err) {
         setStatus(`上传失败: ${err.message}`);
       }
     };
 
-    document.getElementById("db3BtnLink").onclick = async () => {
-      const src = window.prompt(
-        "输入本机 .db3 文件或所在目录路径（以软链接方式秒级挂载到 workspace/.db3，不占额外磁盘）:",
-        "/home/uto/analysis_log/db3"
-      );
-      if (!src || !src.trim()) return;
-      setStatus("正在关联本地 .db3 ...");
-      try {
-        const res = await fetch("/api/db3/link_local", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source_path: src.trim() }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || res.statusText);
-        const firstPath = data.linked && data.linked[0] ? data.linked[0].path : "";
-        setStatus(`已关联 ${data.count} 个 .db3 文件`);
-        await refreshFileList(false, firstPath);
-      } catch (err) {
-        setStatus(`关联失败: ${err.message}`);
-      }
-    };
-
-    document.getElementById("db3BtnDelete").onclick = async () => {
-      if (!state.db3Path) return;
-      if (!window.confirm(`确认从 workspace/.db3 移除当前文件/软链接？\n${state.db3Path}\n（软链接不会删除原始文件）`)) return;
-      try {
-        stopPlay();
-        const res = await fetch(`/api/db3/file?path=${encodeURIComponent(state.db3Path)}`, { method: "DELETE" });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || res.statusText);
-        state.db3Path = "";
-        state.bagInfo = null;
-        setStatus("已移除");
-        await refreshFileList(false);
-      } catch (err) {
-        setStatus(`移除失败: ${err.message}`);
-      }
-    };
-
-    document.getElementById("db3BtnJumpLidar").onclick = jumpToLidarStart;
-    document.getElementById("db3NoticeJumpBtn").onclick = jumpToLidarStart;
-    document.getElementById("db3BtnAlignTask").onclick = alignToCurrentTask;
     document.getElementById("db3BtnPlay").onclick = togglePlay;
     document.getElementById("db3BtnPrev").onclick = () => seekToMs(state.curRelMs - 200);
     document.getElementById("db3BtnNext").onclick = () => seekToMs(state.curRelMs + 200);
@@ -543,44 +561,32 @@
     return !!(p && p.classList.contains("active"));
   }
 
-  async function onActivate() {
-    if (!state.files.length) {
-      await refreshFileList(true);
-    } else {
-      renderLidarCanvas();
+  async function loadDb3FromIssueDir(logDir) {
+    const dir = (logDir || "").trim();
+    if (!dir) {
+      resetPlayerView("未选择日志单号目录");
+      return;
+    }
+    try {
+      const res = await fetch(`/api/db3/for_dir?log_dir=${encodeURIComponent(dir)}`);
+      if (!res.ok) {
+        resetPlayerView("读取当前目录 -db3 失败");
+        return;
+      }
+      const data = await res.json();
+      const files = data.files || [];
+      if (files.length > 0) {
+        await loadBag(files[0].path);
+      } else {
+        resetPlayerView("当前单号目录的 -db3 文件夹中暂无 .db3 文件");
+      }
+    } catch (_) {
+      resetPlayerView("读取当前目录 -db3 失败");
     }
   }
 
-  async function refreshFileList(autoLoadFirst, preferPath) {
-    try {
-      const res = await fetch("/api/db3/files");
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || res.statusText);
-      state.files = data.files || [];
-      const sel = document.getElementById("db3FileSelect");
-      sel.innerHTML = "";
-      if (!state.files.length) {
-        const opt = document.createElement("option");
-        opt.value = "";
-        opt.textContent = "（workspace/.db3 暂无文件，请上传或点击「关联本地 .db3」）";
-        sel.appendChild(opt);
-        setStatus("workspace/.db3 为空");
-        return;
-      }
-      for (const f of state.files) {
-        const opt = document.createElement("option");
-        opt.value = f.path;
-        opt.textContent = `${f.name} (${f.size_mb} MB${f.is_symlink ? " · 软链" : ""})`;
-        sel.appendChild(opt);
-      }
-      const target = preferPath || (state.db3Path && state.files.some(f => f.path === state.db3Path) ? state.db3Path : (autoLoadFirst ? state.files[0].path : ""));
-      if (target) {
-        sel.value = target;
-        await loadBag(target);
-      }
-    } catch (err) {
-      setStatus(`列表加载失败: ${err.message}`);
-    }
+  function onActivate() {
+    renderLidarCanvas();
   }
 
   async function loadBag(db3Path) {
@@ -604,9 +610,7 @@
         ? [Number(info.lidar_range_ms[0]), Number(info.lidar_range_ms[1])]
         : null;
 
-      // 渲染进度条上的绿色点云有效区间提示条
       const bandEl = document.getElementById("db3LidarBand");
-      const jumpBtn = document.getElementById("db3BtnJumpLidar");
       const onlyChk = document.getElementById("db3OnlyLidarChk");
       let initRelMs = 0;
       let rangeHint = "";
@@ -620,21 +624,17 @@
         bandEl.style.display = "block";
 
         const isPartialLidar = ls > 2000 || (state.durationMs - le) > 2000;
-        jumpBtn.style.display = isPartialLidar ? "inline-block" : "none";
-        jumpBtn.textContent = `跳至点云段 (${(ls / 1000).toFixed(1)}s~${(le / 1000).toFixed(1)}s)`;
-
         if (isPartialLidar) {
           initRelMs = ls;
           state.onlyLidarRange = true;
           onlyChk.checked = true;
-          rangeHint = ` | 点云仅录 ${(ls / 1000).toFixed(1)}s~${(le / 1000).toFixed(1)}s（已定位起点）`;
+          rangeHint = ` | 点云 ${(ls / 1000).toFixed(1)}s~${(le / 1000).toFixed(1)}s`;
         } else {
           state.onlyLidarRange = false;
           onlyChk.checked = false;
         }
       } else {
         bandEl.style.display = "none";
-        jumpBtn.style.display = "none";
         state.onlyLidarRange = false;
         onlyChk.checked = false;
       }
@@ -646,13 +646,11 @@
       document.getElementById("db3CurTimeLabel").textContent = `${(initRelMs / 1000).toFixed(1)}s`;
       document.getElementById("db3EndTimeLabel").textContent = `${(state.durationMs / 1000).toFixed(1)}s`;
 
-      // 默认选中 2 颗 XT32（若无则选前 2 颗）
       state.selectedLidars = new Set();
       const xt32s = (info.lidars || []).filter(t => t.name.includes("xt32"));
       const initLidars = xt32s.length ? xt32s : (info.lidars || []).slice(0, 2);
       initLidars.forEach(t => state.selectedLidars.add(t.name));
 
-      // 构建 BEV / 周视 / 环视三组相机
       state.camGroups = buildCamGroups(info.images || []);
       document.getElementById("db3CamModeBev").textContent = `BEV (${state.camGroups.bev.length})`;
       document.getElementById("db3CamModeSurround").textContent = `周视 (${state.camGroups.surround.length})`;
@@ -667,7 +665,8 @@
       renderLidarChips();
       rebuildCamGrid();
       updateTelemetry(initRelMs);
-      setStatus(`已加载: ${info.duration_s}s | ${info.lidars.length}雷达 / ${info.images.length}相机${rangeHint}`);
+      const shortName = db3Path.split("/").pop() || db3Path;
+      setStatus(`${shortName} | ${info.duration_s}s | ${info.lidars.length}雷达 / ${info.images.length}相机${rangeHint}`);
 
       if (info.odoms && info.odoms.length) {
         fetch(`/api/db3/odom?db3_path=${encodeURIComponent(db3Path)}&topic=${encodeURIComponent(info.odoms[0].name)}&step_ms=200`)
@@ -788,7 +787,6 @@
     document.getElementById("db3CurTimeLabel").textContent = `${(nextMs / 1000).toFixed(1)}s`;
     updateTelemetry(nextMs);
 
-    // 20 Hz 实时追帧，匹配 10 Hz 激光雷达流畅变化
     if (now - state.lastTickPush >= 50) {
       state.lastTickPush = now;
       requestLidarFrame(nextMs);
@@ -808,27 +806,6 @@
     requestCameraFrame(clamped);
   }
 
-  function alignToCurrentTask() {
-    if (!state.bagInfo) return;
-    const task = (typeof window.currentTask !== "undefined") ? window.currentTask : null;
-    if (!task || !task.task_begin_time) {
-      setStatus("左侧尚未选中包含开始时间的精停任务");
-      return;
-    }
-    const m = String(task.task_begin_time).match(/(\d{4})-(\d{2})-(\d{2})[- T](\d{2}):(\d{2}):(\d{2})/);
-    if (!m) {
-      setStatus(`无法解析任务时间: ${task.task_begin_time}`);
-      return;
-    }
-    const utcMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 8, +m[5], +m[6]);
-    const relMs = utcMs - Number(state.bagInfo.start_epoch_ms || 0);
-    if (relMs < 0 || relMs > state.durationMs) {
-      setStatus(`任务时间 ${task.task_begin_time} 不在当前 .db3 时间范围内`);
-      return;
-    }
-    seekToMs(relMs);
-    setStatus(`已定位到任务 #${task.task_seq} 开始时刻 (${task.task_begin_time})`);
-  }
 
   function updateTelemetry(relMs) {
     const el = document.getElementById("db3Telemetry");
@@ -891,7 +868,7 @@
   }
 
   async function requestCameraFrame(relMs) {
-    if (!state.bagInfo || !state.db3Path) return;
+    if (state.camCollapsed || !state.bagInfo || !state.db3Path) return;
     if (state.camInflight) {
       state.camPendingMs = relMs;
       return;
@@ -1008,7 +985,6 @@
   function updateLidarNotice() {
     const notice = document.getElementById("db3LidarNotice");
     const txt = document.getElementById("db3LidarNoticeText");
-    const btn = document.getElementById("db3NoticeJumpBtn");
     if (!notice || !txt) return;
 
     if (state.bagInfo && state.selectedLidars.size > 0 && state.latestClouds.length === 0 && state.lidarRangeMs) {
@@ -1016,9 +992,7 @@
       const s0 = fmtBeijingFromEpochMs(Number(state.bagInfo.start_epoch_ms || 0) + ls);
       const s1 = fmtBeijingFromEpochMs(Number(state.bagInfo.start_epoch_ms || 0) + le);
       txt.textContent = `当前时刻 (${(state.curRelMs / 1000).toFixed(1)}s) 无激光雷达录包数据\n本包点云有效区间：${(ls / 1000).toFixed(1)}s ~ ${(le / 1000).toFixed(1)}s (${s0} ~ ${s1})`;
-      txt.style.whiteSpace = "pre-line";
-      btn.style.display = "inline-block";
-      notice.style.display = "flex";
+      notice.style.display = "block";
     } else {
       notice.style.display = "none";
     }
@@ -1135,12 +1109,39 @@
     const hud = document.getElementById("db3LidarHud");
     if (hud) {
       const c0 = state.latestClouds[0];
-      const frameInfo = c0
-        ? `帧 #${c0.frameIdx + 1}/${c0.totalFrames} (${fmtBeijingFromEpochMs(c0.actualTsS * 1000)})`
-        : "当前时段无点云";
+      const frameInfo = !state.bagInfo
+        ? "未加载点云"
+        : (c0
+          ? `帧 #${c0.frameIdx + 1}/${c0.totalFrames} (${fmtBeijingFromEpochMs(c0.actualTsS * 1000)})`
+          : "当前时段无点云");
       hud.textContent = `点云: ${state.latestClouds.length}路/${totalPts}点 | ${frameInfo} | 仰角 ${(pitch * 180 / Math.PI).toFixed(0)}° | 高度Z=${targetZ.toFixed(1)}m`;
     }
   }
+
+  window.Db3Player = {
+    refreshAndSelect: async function (db3Path, switchToTab) {
+      if (!state.mounted) mountUI();
+      if (switchToTab) {
+        const tabEl = document.getElementById("tab-db3");
+        if (tabEl && typeof window.switchTab === "function") {
+          window.switchTab("db3", tabEl);
+        }
+      }
+      if (db3Path) {
+        state.syncedLogDir = getCurrentLogDir();
+        await loadBag(db3Path);
+      }
+    },
+    onLogDirLoaded: async function (logDir, syncDb3) {
+      if (!state.mounted) mountUI();
+      state.syncedLogDir = (logDir || "").trim();
+      if (!syncDb3) {
+        resetPlayerView(".db3（可在「选择文件夹」勾选同步 db3，或点击「上传 .db3」）");
+        return;
+      }
+      await loadDb3FromIssueDir(state.syncedLogDir);
+    },
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", mountUI);

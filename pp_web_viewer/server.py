@@ -1072,7 +1072,7 @@ def browse_dirs(path: str = Query("")):
     subdirs = []
     try:
         for name in os.listdir(abs_path):
-            if name.startswith("."):
+            if name.startswith(".") or name == "-db3":
                 continue
             full = os.path.join(abs_path, name)
             if not os.path.isdir(full):
@@ -1108,6 +1108,7 @@ def browse_dirs(path: str = Query("")):
             dirs[:] = [
                 d for d in dirs
                 if not d.startswith(".")
+                and d != "-db3"
                 and d != "_tmp"
                 and not d.startswith("_incoming_")
                 and not d.startswith("uto_precise_parking_pcd_")
