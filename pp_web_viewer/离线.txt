@@ -1,18 +1,60 @@
 #离线版本需要将index.html文件开头的网络请求的三行注释掉，原来的注释解除
 
-#前端离线（视情况而定，不是所有修改都需要）
-mkdir -p static/vendor
-curl -L "https://cdn.plot.ly/plotly-2.32.0.min.js" -o static/vendor/plotly-2.32.0.min.js
-curl -L "https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js" -o static/vendor/three.min.js
-curl -L "https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js" -o static/vendor/OrbitControls.js
-ls -lh static/vendor/
 
-#补充离线环境（视情况而定，不是所有修改都需要）
-cd ~/pp_viewer_release
-mkdir -p offline_pkgs
-pip download -r requirements.txt -d ./offline_pkgs
+# 一. 复制纯净代码
+rm -rf ~/pp_local_viewer
+mkdir -p ~/pp_local_viewer
 
-#打包（视情况而定，不是所有修改都需要）
-chmod +x ~/pp_viewer_release/install_offline.sh ~/pp_viewer_release/start.sh
+rsync -av \
+  --exclude='.git*' \
+  --exclude='.venv/' \
+  --exclude='workspace/' \
+  --exclude='__pycache__/' \
+  --exclude='*.pyc' \
+  --exclude='offline_pkg/' \
+  --exclude='jira_fetcher/storage_state.json' \
+  --exclude='jira_fetcher/last_login_debug.png' \
+  ~/diagnose_precise_parking/pp_web_viewer/ ~/pp_local_viewer/
+
+
+# 二. 下载前端离线JS库
+mkdir -p ~/pp_local_viewer/static/vendor
+cd ~/pp_local_viewer/static/vendor
+
+# 默认通过本地代理下载（若网络可直连外网，去掉 -x http://127.0.0.1:7890）
+curl -fL -x http://127.0.0.1:7890 --retry 3 -o plotly-2.32.0.min.js https://cdn.plot.ly/plotly-2.32.0.min.js
+curl -fL -x http://127.0.0.1:7890 --retry 3 -o three.min.js https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js
+curl -fL -x http://127.0.0.1:7890 --retry 3 -o OrbitControls.js https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js
+
+# 校验文件大小与内容（Plotly 约 3–4 MB，Three 约 600 KB，OrbitControls 约 25 KB）
+ls -lh ~/pp_local_viewer/static/vendor/
+head -c 60 ~/pp_local_viewer/static/vendor/three.min.js && echo ""
+
+
+# 三. 拷贝内核
+rm -rf ~/pp_local_viewer/offline_deps/ms-playwright
+mkdir -p ~/pp_local_viewer/offline_deps/ms-playwright
+cp -a ~/.cache/ms-playwright/chromium* ~/pp_local_viewer/offline_deps/ms-playwright/
+
+ls -lh ~/pp_local_viewer/offline_deps/ms-playwright/
+
+
+# 四. 下载python离线包
+cd ~/pp_local_viewer
+chmod +x install_offline.sh start.sh # 给两个脚本加上可执行权限
+mkdir -p offline_deps/wheels
+pip download -r requirements.txt -d offline_deps/wheels # 创建 wheels 目录并下载全部 Python 离线安装包
+
+
+# 五. 打包
 cd ~
-tar -czvf pp_viewer_offline.tar.gz pp_viewer_release
+tar -czf ~/pp_local_viewer_standalone.tar.gz \
+  --exclude='.git' \
+  --exclude='.gitignore' \
+  --exclude='__pycache__' \
+  --exclude='*.pyc' \
+  --exclude='pp_local_viewer/.venv' \
+  --exclude='pp_local_viewer/workspace' \
+  --exclude='pp_local_viewer/jira_fetcher/storage_state.json' \
+  --exclude='pp_local_viewer/jira_fetcher/last_login_debug.png' \
+  pp_local_viewer
