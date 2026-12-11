@@ -51,6 +51,13 @@ except Exception as _jira_err:
     print(f"[Jira Fetcher] 模块未加载: {_jira_err}")
 
 
+try:
+    from db3_viewer.router import router as db3_viewer_router
+    app.include_router(db3_viewer_router)
+except Exception as _db3_err:
+    print(f"[DB3 Viewer] 模块未加载: {_db3_err}")
+
+
 class LoadRequest(BaseModel):
     log_dir: str
     tool_dir: str

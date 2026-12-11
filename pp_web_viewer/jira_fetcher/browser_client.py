@@ -433,15 +433,44 @@ def _extract_issue_and_links(page: Page, jira_id: str) -> Dict[str, Any]:
         ctx = item.get("context") or ""
         parsed = urllib.parse.urlparse(href)
         url_basename = urllib.parse.unquote(Path(parsed.path).name)
-        filename = text if any(text.lower().endswith(ext) for ext in ALL_FILE_EXTENSIONS) else (url_basename or text)
-        low_name = filename.lower()
+        low_text = text.lower()
+        low_base = url_basename.lower()
+        low_path = parsed.path.lower()
         low_href = href.lower()
 
-        is_archive = any(low_name.endswith(ext) or parsed.path.lower().endswith(ext) for ext in ARCHIVE_EXTENSIONS)
-        is_file = is_archive or any(low_name.endswith(ext) or parsed.path.lower().endswith(ext) for ext in ALL_FILE_EXTENSIONS)
-        has_log = ("log" in low_name) or ("log" in parsed.path.lower())
+        if any(low_text.endswith(ext) for ext in ALL_FILE_EXTENSIONS):
+            filename = text
+        elif any(low_base.endswith(ext) for ext in ALL_FILE_EXTENSIONS):
+            filename = url_basename
+        elif text and re.fullmatch(r"[A-Za-z0-9._\-]{4,180}", text):
+            filename = text
+        else:
+            filename = url_basename or text
+        low_name = filename.lower()
 
-        if not is_file and not (has_log and "download" in low_href):
+        is_archive = any(low_name.endswith(ext) or low_path.endswith(ext) for ext in ARCHIVE_EXTENSIONS)
+        is_file = is_archive or any(low_name.endswith(ext) or low_path.endswith(ext) for ext in ALL_FILE_EXTENSIONS)
+        has_log = ("log" in low_name) or ("log" in low_text) or ("log" in low_path)
+
+        # 兼容末尾不带扩展名的日志包链接（如 75_2026_12_11-17_06_15_disengagem_log），排除普通网页/登录链接
+        is_non_file_page = (
+            any(k in low_href for k in ("/login", "/signin", "/logout", "dhomejira/detail"))
+            or low_path.endswith((".html", ".htm", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".css", ".js"))
+        )
+        is_extensionless_log = (
+            not is_file
+            and not is_non_file_page
+            and has_log
+            and not re.search(r"\.[a-z0-9]{1,8}$", low_name)
+            and (
+                "download" in low_href
+                or "日志数据下载" in ctx
+                or "下载地址" in ctx
+                or bool(re.search(r"(?:^|[_\-/])log(?:$|[_\-/]|\d)", low_name))
+            )
+        )
+
+        if not is_file and not is_extensionless_log:
             continue
         if href in seen_urls:
             continue
@@ -453,7 +482,7 @@ def _extract_issue_and_links(page: Page, jira_id: str) -> Dict[str, Any]:
             "context": ctx,
             "is_archive": is_archive,
             "has_log": has_log,
-            "is_log_archive": bool(is_archive and has_log),
+            "is_log_archive": bool((is_archive or is_extensionless_log) and has_log),
         })
 
     all_files.sort(key=lambda x: (not x["is_log_archive"], not x["has_log"], not x["is_archive"], x["filename"]))
@@ -562,30 +591,90 @@ def _build_requests_session_from_storage(verify_ssl: bool, referer: str = "") ->
             pass
     return sess
 
-def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> bool:
+def _extract_single_archive(archive_path: Path, dest_dir: Path) -> bool:
+    """解压单个压缩包；若源文件位于目标目录内，先临时改名避免与包内同名文件夹冲突。"""
     name_low = archive_path.name.lower()
     dest_real = os.path.realpath(str(dest_dir))
 
-    if name_low.endswith((".tar.gz", ".tgz", ".tar")):
-        mode = "r:gz" if name_low.endswith((".tar.gz", ".tgz")) else "r:"
-        with tarfile.open(str(archive_path), mode) as tf:
-            for member in tf.getmembers():
-                target = os.path.realpath(os.path.join(dest_real, member.name))
-                if not target.startswith(dest_real + os.sep) and target != dest_real:
-                    raise RuntimeError(f"检测到不安全的压缩包路径: {member.name}")
-            tf.extractall(path=dest_real)
-        return True
+    kind = ""
+    tar_mode = "r:*"
+    if name_low.endswith((".tar.gz", ".tgz")):
+        kind, tar_mode = "tar", "r:gz"
+    elif name_low.endswith(".tar"):
+        kind, tar_mode = "tar", "r:"
+    elif name_low.endswith(".zip"):
+        kind = "zip"
+    elif zipfile.is_zipfile(str(archive_path)):
+        kind = "zip"
+    elif tarfile.is_tarfile(str(archive_path)):
+        kind, tar_mode = "tar", "r:*"
+    else:
+        return False
 
-    if name_low.endswith(".zip"):
-        with zipfile.ZipFile(str(archive_path), "r") as zf:
-            for info in zf.infolist():
-                target = os.path.realpath(os.path.join(dest_real, info.filename))
-                if not target.startswith(dest_real + os.sep) and target != dest_real:
-                    raise RuntimeError(f"检测到不安全的 ZIP 路径: {info.filename}")
-            zf.extractall(path=dest_real)
-        return True
+    src_real = os.path.realpath(str(archive_path))
+    in_dest = src_real.startswith(dest_real + os.sep)
+    work_path = archive_path
+    if in_dest:
+        work_path = archive_path.with_name(f".__extract_src_{os.getpid()}_{archive_path.name}.tmp")
+        archive_path.rename(work_path)
 
-    return False
+    try:
+        if kind == "tar":
+            with tarfile.open(str(work_path), tar_mode) as tf:
+                for member in tf.getmembers():
+                    target = os.path.realpath(os.path.join(dest_real, member.name))
+                    if not target.startswith(dest_real + os.sep) and target != dest_real:
+                        raise RuntimeError(f"检测到不安全的压缩包路径: {member.name}")
+                tf.extractall(path=dest_real)
+        else:
+            with zipfile.ZipFile(str(work_path), "r") as zf:
+                for info in zf.infolist():
+                    target = os.path.realpath(os.path.join(dest_real, info.filename))
+                    if not target.startswith(dest_real + os.sep) and target != dest_real:
+                        raise RuntimeError(f"检测到不安全的 ZIP 路径: {info.filename}")
+                zf.extractall(path=dest_real)
+    except Exception:
+        if in_dest and work_path.exists() and not archive_path.exists():
+            try:
+                work_path.rename(archive_path)
+            except OSError:
+                pass
+        raise
+
+    if in_dest and work_path.is_file():
+        try:
+            work_path.unlink()
+        except OSError:
+            pass
+    return True
+
+
+def _safe_extract_archive(archive_path: Path, dest_dir: Path) -> bool:
+    if not _extract_single_archive(archive_path, dest_dir):
+        return False
+
+    # 自动展开内层嵌套压缩包（如 75_..._log/a1_75_...tar.gz），最多 2 层
+    nested_exts = (".tar.gz", ".tgz", ".tar", ".zip")
+    for _ in range(2):
+        inner_archives = [
+            p for p in sorted(dest_dir.rglob("*"))
+            if p.is_file()
+            and not p.name.startswith(".__extract_src_")
+            and p.name.lower().endswith(nested_exts)
+        ]
+        if not inner_archives:
+            break
+        progressed = False
+        for inner in inner_archives:
+            try:
+                if _extract_single_archive(inner, inner.parent):
+                    progressed = True
+            except Exception:
+                continue
+        if not progressed:
+            break
+
+    return True
 
 
 def _download_via_playwright_fallback(
