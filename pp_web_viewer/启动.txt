@@ -1,17 +1,52 @@
-#启动本地web服务器（uvicron服务器组件；--host 0.0.0.0监听所有网卡，局域网访问（127.0.0.1本机才能访问）；--port 8000端口号；--reload热重载，修改代码时服务器自动重启）
-uvicorn server:app --host 0.0.0.0 --port 8080 --reload 
-
-#不受终端影响，可后台自行运行，除故障和关机外
-nohup uvicorn server:app --host 0.0.0.0 --port 8080 > viewer.log 2>&1 &
-
-#访问网址（我的网络IP：10.163.229.228   公司WiFi ip:10.65.196.82）
-http://localhost:8080
-http://10.163.229.228:8080
-
-http://10.65.196.82:8080
-
-#工具位置修改
-/home/uto/analysis_tool/src/read_log_tool  #（修改为真实位置）
-
-#日志解析存放路径
-./workspace/项目名称/车号/日期/JIRA单号
+pp_web_viewer/
+├── server.py                      # 主服务（挂载 ai_agent/jira_fetcher/db3_viewer 路由；上传解压、日志解析、CSV 去重与跨小时字段补全、目录浏览过滤 -db3、曲线/PCD/虚拟滚动原文日志接口）
+├── workspace_layout.py            # 统一 4 级归档规则（workspace/<项目名称>/<车号>/<日志日期>/<问题单号>）与 _tmp/ 临时中转
+├── pcd_utils.py                   # PCD 点云自动匹配、二进制/ASCII 解析与前后雷达拆分
+├── requirements.txt               # Python 运行依赖（FastAPI、Playwright、ddddocr、pandas、numpy、zstandard 等）
+├── README.md                      # 项目部署与使用说明
+├── static/
+│   ├── index.html                 # 主页面（常驻醒目问题条、蓝紫橙绿四页签与彩色曲线按钮、选择文件夹含「同步db3」开关、精简 3D 点云/补偿/两点测距、虚拟滚动原文日志、常驻 CSV 表、上传填单号）
+│   ├── ai_drawer.css              # 可折叠 AI 诊断抽屉样式
+│   ├── ai_drawer.js               # AI 抽屉交互、流式渲染、点击行号/任务联动主页面
+│   ├── jira_modal.css             # 问题单拉取弹窗样式
+│   ├── jira_modal.js              # 问题单拉取交互（日志压缩包与可选 .db3 双下拉框[默认空]、支持单下/合下、进度轮询、自动归档解析、联动 DB3 播包器与 AI 抽屉）
+│   └── db3_player.js              # DB3 播包回放插件（自注入绿页签、3D 轨道相机多雷达点云、默认收起的 BEV/周视/环视同步画面、单行工具栏上传、点云有效段高亮与「仅播点云段」循环）
+├── db3_viewer/
+│   ├── __init__.py
+│   ├── decoder.py                 # 纯 Python 只读解码器（SQLite 不可变连接、zstd 解压、NumPy 解析 PointCloudXYZIRT2048/8192、CompressedImage 与 Odometry、帧级 LRU 缓存、204 去重与局部点云区间识别）
+│   └── router.py                  # FastAPI 接口：按单号检索 -db3(/for_dir)、流式上传(/upload)、索引(/info)、多雷达/多相机批量二进制流(/lidars、/cameras_batch)与里程计序列(/odom)
+├── jira_fetcher/
+│   ├── __init__.py
+│   ├── config.py                  # 数据中台地址模板、认证配置读取、Cookie 与调试截图路径管理
+│   ├── browser_client.py          # Playwright + ddddocr 全自动登录、日志与 .db3 链接抓取（兼容无后缀日志包）、流式下载/点击兜底、防同名冲突与多层嵌套自动解压、.db3 落盘至单号 -db3/、.jira_meta.json 持久化
+│   ├── router.py                  # FastAPI 接口：抓取问题单、后台异步下载（支持日志与 .db3 单独或组合下载）、进度轮询、补拉缓存问题单描述(/sync_meta)
+│   ├── jira_auth.local.json       # [本地敏感/不入库] 个人数据中台账号密码配置
+│   └── storage_state.json         # [运行时缓存/不入库] Playwright 登录态 Cookie 缓存
+├── ai_agent/
+│   ├── __init__.py
+│   ├── config.py                  # 主备免费模型池、并发上限、超时、驱动切换(opencode/openai)
+│   ├── opencode.json              # OpenCode 专用只读配置（锁死写文件/危险命令权限）
+│   ├── router.py                  # FastAPI 接口：流式对话、模型列表、新建/重置会话
+│   ├── runner.py                  # 调用 OpenCode（会话隔离、流式解析工具轨迹、限流自动切备选模型）
+│   ├── context_builder.py         # 上下文构建与自动路由（根据用户提问动态装配对应技能、预提取摘要与页面现场）
+│   ├── curve_analyzer.py          # 全量精停曲线数据预提取与关键指标摘要生成（大幅减少工具调用开销）
+│   ├── log_analyzer.py            # 原文日志预提取与异常关键行摘要生成
+│   ├── skills/                    # 专项技能库（按提问意图按需加载）
+│   │   ├── pp_curve/
+│   │   │   └── SKILL.md           # 精停曲线波动与误差分析专项技能
+│   │   ├── pp_log/
+│   │   │   └── SKILL.md           # 原文日志故障定位专项技能
+│   │   └── pp_pcd/
+│   │       ├──SKILL.md            # 3D 点云(PCD)与位姿补偿排查专项技能
+│   │       └── pcd_rules.md       # 点云坐标系、前后雷达、after_disable 补偿(x / -yaw)规则说明
+│   └── rules/                     # 精简后的团队排查基础规则库（纯 Markdown，随时改规则无需动代码）
+│       ├── sop.md                 # 总排查步骤与输出格式规范（强制给证据与行号、禁止编造）
+│       └── fault_dict.md          # 常见异常字典（reset_reason、wrong_container_request、±3cm 判定等）
+└── workspace/                     # [运行时数据/不入库] 统一日志工作区（手动上传与问题单拉取共用同一套目录规则）
+    ├── _tmp/                      # 下载/上传解压临时目录（归档完成后自动移走或清理）
+    ├── -db3/                      # [兜底目录] 未选中具体问题单时单独上传/拉取的 .db3 存放目录
+    └── <项目名称>/<车号>/<日志日期>/<问题单号>/
+        ├── .jira_meta.json        # 持久化缓存的问题单标题与元信息（打开历史目录直接秒读）
+        ├── uto_precise_parking_all_logs_statistics.csv  # 解析生成的精停任务统计表
+        ├── -db3/                  # 该问题单对应的 .db3 数据包存放目录（非隐藏目录，支持选择文件夹时勾选「同步db3」加载）
+        └── ...                    # 解压后的原文 .log、3D 点云 .pcd 与单次任务曲线子目录
