@@ -44,8 +44,9 @@
     onlyLidarRange: false,
     playing: false,
     speed: 1.0,
-    loop: true,
+    loop: false,
     colorMode: "sensor",
+    frameMode: "world", // world(车动背景静) | ego(车静原点)
     maxPoints: 12000,
     rafId: 0,
     lastRafTs: 0,
@@ -356,6 +357,10 @@
               <option value="height">按高度(Z)着色</option>
               <option value="intensity">按强度着色</option>
             </select>
+            <select id="db3FrameMode" title="世界视角：场桥静止、3D车框沿轨迹运动；自车视角：车框固定原点">
+              <option value="world">世界视角(车动)</option>
+              <option value="ego">自车视角(车静)</option>
+            </select>
             <button type="button" id="db3ViewTop">俯视(BEV)</button>
             <button type="button" id="db3View3D">3D高位</button>
             <button type="button" id="db3ViewChase">后跟视角</button>
@@ -493,24 +498,35 @@
       state.colorMode = e.target.value;
       renderLidarCanvas();
     };
+    document.getElementById("db3FrameMode").onchange = (e) => {
+      state.frameMode = e.target.value;
+      const p = getRenderVehiclePose();
+      state.cam.targetX = p.x_m;
+      state.cam.targetY = p.y_m;
+      renderLidarCanvas();
+    };
     document.getElementById("db3Scrubber").oninput = (e) => {
       seekToMs(parseFloat(e.target.value) || 0);
     };
 
     document.getElementById("db3ViewTop").onclick = () => {
-      state.cam = { yaw: Math.PI, pitch: 1.55, dist: 46, targetX: 0, targetY: 0, targetZ: 0 };
+      const p = getRenderVehiclePose();
+      state.cam = { yaw: Math.PI + p.rel_yaw, pitch: 1.55, dist: 46, targetX: p.x_m, targetY: p.y_m, targetZ: 0 };
       renderLidarCanvas();
     };
     document.getElementById("db3View3D").onclick = () => {
-      state.cam = Object.assign({}, DEFAULT_CAM_3D);
+      const p = getRenderVehiclePose();
+      state.cam = Object.assign({}, DEFAULT_CAM_3D, { yaw: DEFAULT_CAM_3D.yaw + p.rel_yaw, targetX: p.x_m, targetY: p.y_m });
       renderLidarCanvas();
     };
     document.getElementById("db3ViewChase").onclick = () => {
-      state.cam = { yaw: Math.PI, pitch: 0.30, dist: 28, targetX: 2, targetY: 0, targetZ: 3.0 };
+      const p = getRenderVehiclePose();
+      state.cam = { yaw: Math.PI + p.rel_yaw, pitch: 0.30, dist: 28, targetX: p.x_m, targetY: p.y_m, targetZ: 3.0 };
       renderLidarCanvas();
     };
     document.getElementById("db3ViewReset").onclick = () => {
-      state.cam = Object.assign({}, DEFAULT_CAM_3D);
+      const p = getRenderVehiclePose();
+      state.cam = Object.assign({}, DEFAULT_CAM_3D, { yaw: DEFAULT_CAM_3D.yaw + p.rel_yaw, targetX: p.x_m, targetY: p.y_m });
       renderLidarCanvas();
     };
 
@@ -668,11 +684,17 @@
       setStatus(`${shortName} | ${info.duration_s}s | ${info.lidars.length}雷达 / ${info.images.length}相机${rangeHint}`);
 
       if (info.odoms && info.odoms.length) {
-        fetch(`/api/db3/odom?db3_path=${encodeURIComponent(db3Path)}&topic=${encodeURIComponent(info.odoms[0].name)}&step_ms=200`)
+        fetch(`/api/db3/odom?db3_path=${encodeURIComponent(db3Path)}&topic=${encodeURIComponent(info.odoms[0].name)}&step_ms=100`)
           .then(r => r.json())
           .then(d => {
             state.odomSeries = d.series || [];
             updateTelemetry(state.curRelMs);
+            if (state.frameMode === "world") {
+              const p = getRenderVehiclePose();
+              state.cam.targetX = p.x_m;
+              state.cam.targetY = p.y_m;
+            }
+            renderLidarCanvas();
           })
           .catch(() => {});
       }
@@ -785,6 +807,7 @@
     document.getElementById("db3Scrubber").value = String(Math.round(nextMs));
     document.getElementById("db3CurTimeLabel").textContent = `${(nextMs / 1000).toFixed(1)}s`;
     updateTelemetry(nextMs);
+    if (state.frameMode === "world" && state.odomSeries.length) renderLidarCanvas();
 
     if (now - state.lastTickPush >= 50) {
       state.lastTickPush = now;
@@ -801,6 +824,7 @@
     document.getElementById("db3Scrubber").value = String(Math.round(clamped));
     document.getElementById("db3CurTimeLabel").textContent = `${(clamped / 1000).toFixed(1)}s`;
     updateTelemetry(clamped);
+    if (state.frameMode === "world" && state.odomSeries.length) renderLidarCanvas();
     requestLidarFrame(clamped);
     requestCameraFrame(clamped);
   }
@@ -997,6 +1021,114 @@
     }
   }
 
+  function getPoseAtRelMs(relMs) {
+    const s = state.odomSeries;
+    if (!s || !s.length) return { x_m: 0, y_m: 0, z_m: 0, rel_yaw: 0 };
+    if (relMs <= s[0].rel_ms) return s[0];
+    const last = s[s.length - 1];
+    if (relMs >= last.rel_ms) return last;
+
+    let lo = 0, hi = s.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (s[mid].rel_ms < relMs) lo = mid + 1;
+      else hi = mid;
+    }
+    const a = s[lo - 1], b = s[lo];
+    const span = b.rel_ms - a.rel_ms;
+    const t = span > 1e-6 ? Math.max(0, Math.min(1, (relMs - a.rel_ms) / span)) : 0;
+    let dyaw = (b.rel_yaw || 0) - (a.rel_yaw || 0);
+    while (dyaw > Math.PI) dyaw -= 2 * Math.PI;
+    while (dyaw < -Math.PI) dyaw += 2 * Math.PI;
+    return {
+      x_m: (a.x_m || 0) + ((b.x_m || 0) - (a.x_m || 0)) * t,
+      y_m: (a.y_m || 0) + ((b.y_m || 0) - (a.y_m || 0)) * t,
+      z_m: (a.z_m || 0) + ((b.z_m || 0) - (a.z_m || 0)) * t,
+      rel_yaw: (a.rel_yaw || 0) + dyaw * t,
+    };
+  }
+
+  function getRenderVehiclePose() {
+    if (state.frameMode === "world" && state.odomSeries.length) {
+      return getPoseAtRelMs(state.curRelMs);
+    }
+    return { x_m: 0, y_m: 0, z_m: 0, rel_yaw: 0 };
+  }
+
+  function drawVehicle3DBox(ctx, project, pose, vcfg) {
+    const px = pose.x_m || 0, py = pose.y_m || 0;
+    const cy = Math.cos(pose.rel_yaw || 0), sy = Math.sin(pose.rel_yaw || 0);
+    const toWorld = (lx, ly, lz) => [px + lx * cy - ly * sy, py + lx * sy + ly * cy, lz];
+    const seg = (a, b) => {
+      const pa = project(a[0], a[1], a[2]), pb = project(b[0], b[1], b[2]);
+      if (pa && pb) { ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); }
+    };
+
+    const drawBox = (fx, rx, hw, h, bottomColor, topColor) => {
+      const b0 = toWorld(rx, -hw, 0), b1 = toWorld(fx, -hw, 0), b2 = toWorld(fx, hw, 0), b3 = toWorld(rx, hw, 0);
+      const t0 = toWorld(rx, -hw, h), t1 = toWorld(fx, -hw, h), t2 = toWorld(fx, hw, h), t3 = toWorld(rx, hw, h);
+
+      ctx.strokeStyle = bottomColor;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      seg(b0, b1); seg(b1, b2); seg(b2, b3); seg(b3, b0);
+      ctx.stroke();
+
+      ctx.strokeStyle = topColor;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      seg(t0, t1); seg(t1, t2); seg(t2, t3); seg(t3, t0);
+      seg(b0, t0); seg(b1, t1); seg(b2, t2); seg(b3, t3);
+      ctx.stroke();
+      return { b1, b2, t1, t2 };
+    };
+
+    if (vcfg) {
+      // 有挂车段时分色绘制：天蓝色挂车板 + 琥珀黄色牵引车头；单车体直接画整车框
+      if (vcfg.trailer) {
+        drawBox(
+          vcfg.trailer.front_x,
+          vcfg.trailer.rear_x,
+          vcfg.trailer.half_width,
+          vcfg.trailer.height,
+          "#38bdf8",
+          "rgba(56, 189, 248, 0.55)"
+        );
+      }
+
+      const main = vcfg.tractor || vcfg;
+      const frontFace = drawBox(
+        main.front_x,
+        main.rear_x,
+        main.half_width,
+        main.height,
+        "#f59e0b",
+        "rgba(250, 204, 21, 0.72)"
+      );
+
+      // 车头前脸交叉线与前进方向箭头
+      ctx.strokeStyle = "#fb923c";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      seg(frontFace.b1, frontFace.t2);
+      seg(frontFace.b2, frontFace.t1);
+      const fx = main.front_x;
+      const headBase = toWorld(fx, 0, 0.4);
+      const tip = toWorld(fx + 2.2, 0, 0.4);
+      const wingL = toWorld(fx + 1.2, 0.75, 0.4);
+      const wingR = toWorld(fx + 1.2, -0.75, 0.4);
+      seg(headBase, tip); seg(tip, wingL); seg(tip, wingR);
+      ctx.stroke();
+    }
+
+    // 随车原点 XYZ 坐标轴（红X前 绿Y左 蓝Z上）
+    const o = toWorld(0, 0, 0.05);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#ef4444"; ctx.beginPath(); seg(o, toWorld(4.5, 0, 0.05)); ctx.stroke();
+    ctx.strokeStyle = "#22c55e"; ctx.beginPath(); seg(o, toWorld(0, 4.5, 0.05)); ctx.stroke();
+    ctx.strokeStyle = "#3b82f6"; ctx.beginPath(); seg(o, toWorld(0, 0, 3.2)); ctx.stroke();
+  }
+
   function renderLidarCanvas() {
     const canvas = document.getElementById("db3LidarCanvas");
     if (!canvas) return;
@@ -1034,38 +1166,61 @@
       return [cx0 + sx * k, cy0 - syVal * k];
     }
 
+    const useWorld = state.frameMode === "world" && state.odomSeries.length > 0;
+    const curPose = getRenderVehiclePose();
+
+    // 1. 地面 5m 网格（围绕当前观察中心铺开，支持车辆长距离行驶）
+    const gx0 = Math.round(targetX / 5) * 5;
+    const gy0 = Math.round(targetY / 5) * 5;
     ctx.strokeStyle = "#1e293b";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let g = -30; g <= 30; g += 5) {
-      const a1 = project(g, -30, 0), a2 = project(g, 30, 0);
+    for (let g = -35; g <= 35; g += 5) {
+      const a1 = project(gx0 + g, gy0 - 35, 0), a2 = project(gx0 + g, gy0 + 35, 0);
       if (a1 && a2) { ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]); }
-      const b1 = project(-30, g, 0), b2 = project(30, g, 0);
+      const b1 = project(gx0 - 35, gy0 + g, 0), b2 = project(gx0 + 35, gy0 + g, 0);
       if (b1 && b2) { ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); }
     }
     ctx.stroke();
 
-    ctx.strokeStyle = "#f59e0b";
-    ctx.lineWidth = 1.6;
-    const box = [[-7.5, -1.4, 0], [7.5, -1.4, 0], [7.5, 1.4, 0], [-7.5, 1.4, 0]];
-    ctx.beginPath();
-    box.forEach((pt, idx) => {
-      const p = project(pt[0], pt[1], pt[2]);
-      if (!p) return;
-      if (idx === 0) ctx.moveTo(p[0], p[1]);
-      else ctx.lineTo(p[0], p[1]);
-    });
-    const p0 = project(box[0][0], box[0][1], box[0][2]);
-    if (p0) ctx.lineTo(p0[0], p0[1]);
-    ctx.stroke();
+    // 2. 世界视角下绘制整段行驶轨迹线（淡绿全轨迹 + 亮绿已行驶段）
+    if (useWorld && state.odomSeries.length >= 2) {
+      ctx.strokeStyle = "rgba(16, 185, 129, 0.38)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      let started = false;
+      for (const o of state.odomSeries) {
+        const p = project(o.x_m || 0, o.y_m || 0, 0.08);
+        if (!p) { started = false; continue; }
+        if (!started) { ctx.moveTo(p[0], p[1]); started = true; }
+        else ctx.lineTo(p[0], p[1]);
+      }
+      ctx.stroke();
 
-    const origin = project(0, 0, 0);
-    const xEnd = project(6, 0, 0), yEnd = project(0, 6, 0), zEnd = project(0, 0, 4);
-    if (origin && xEnd) { ctx.strokeStyle = "#ef4444"; ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(xEnd[0], xEnd[1]); ctx.stroke(); }
-    if (origin && yEnd) { ctx.strokeStyle = "#22c55e"; ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(yEnd[0], yEnd[1]); ctx.stroke(); }
-    if (origin && zEnd) { ctx.strokeStyle = "#3b82f6"; ctx.beginPath(); ctx.moveTo(origin[0], origin[1]); ctx.lineTo(zEnd[0], zEnd[1]); ctx.stroke(); }
+      ctx.strokeStyle = "#34d399";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      started = false;
+      for (const o of state.odomSeries) {
+        if (o.rel_ms > state.curRelMs) break;
+        const p = project(o.x_m || 0, o.y_m || 0, 0.1);
+        if (!p) { started = false; continue; }
+        if (!started) { ctx.moveTo(p[0], p[1]); started = true; }
+        else ctx.lineTo(p[0], p[1]);
+      }
+      const pCur = project(curPose.x_m, curPose.y_m, 0.1);
+      if (started && pCur) ctx.lineTo(pCur[0], pCur[1]);
+      ctx.stroke();
+    }
 
+    // 3. 仅在加载 .db3 后按包内实车参数绘制车体框（未加载时保持空白网格）
+    if (state.bagInfo) {
+      drawVehicle3DBox(ctx, project, curPose, state.bagInfo.vehicle_config || null);
+    }
+
+    // 4. 渲染实时点云（世界视角下按对应雷达帧时刻的位姿转到世界坐标系）
     const allLidars = (state.bagInfo && state.bagInfo.lidars) ? state.bagInfo.lidars.map(x => x.name) : [];
+    const startEpochMs = state.bagInfo ? Number(state.bagInfo.start_epoch_ms || 0) : 0;
     let totalPts = 0;
 
     for (const cloud of state.latestClouds) {
@@ -1074,10 +1229,23 @@
       const cIdx = Math.max(0, allLidars.indexOf(cloud.name));
       const baseColor = LIDAR_PALETTE[cIdx % LIDAR_PALETTE.length];
 
+      const transformWorld = useWorld && cloud.frameType === 1;
+      let ox = 0, oy = 0, oc = 1, os = 0;
+      if (transformWorld) {
+        const cPose = getPoseAtRelMs(cloud.actualTsS * 1000 - startEpochMs);
+        ox = cPose.x_m || 0;
+        oy = cPose.y_m || 0;
+        oc = Math.cos(cPose.rel_yaw || 0);
+        os = Math.sin(cPose.rel_yaw || 0);
+      }
+
       if (state.colorMode === "sensor") {
         ctx.fillStyle = baseColor;
         for (let i = 0; i < pts.length; i += 4) {
-          const p = project(pts[i], pts[i + 1], pts[i + 2]);
+          const lx = pts[i], ly = pts[i + 1], lz = pts[i + 2];
+          const p = transformWorld
+            ? project(ox + lx * oc - ly * os, oy + lx * os + ly * oc, lz)
+            : project(lx, ly, lz);
           if (p && p[0] >= 0 && p[0] <= w && p[1] >= 0 && p[1] <= h) {
             ctx.fillRect(p[0], p[1], 1.8, 1.8);
           }
@@ -1085,10 +1253,13 @@
       } else {
         const buckets = Array.from({ length: 12 }, () => []);
         for (let i = 0; i < pts.length; i += 4) {
-          const p = project(pts[i], pts[i + 1], pts[i + 2]);
+          const lx = pts[i], ly = pts[i + 1], lz = pts[i + 2];
+          const p = transformWorld
+            ? project(ox + lx * oc - ly * os, oy + lx * os + ly * oc, lz)
+            : project(lx, ly, lz);
           if (!p || p[0] < 0 || p[0] > w || p[1] < 0 || p[1] > h) continue;
           const t = state.colorMode === "height"
-            ? Math.max(0, Math.min(0.999, (pts[i + 2] + 0.5) / 6.5))
+            ? Math.max(0, Math.min(0.999, (lz + 0.5) / 6.5))
             : Math.max(0, Math.min(0.999, pts[i + 3] / 120.0));
           buckets[(t * 12) | 0].push(p[0], p[1]);
         }
@@ -1113,7 +1284,10 @@
         : (c0
           ? `帧 #${c0.frameIdx + 1}/${c0.totalFrames} (${fmtBeijingFromEpochMs(c0.actualTsS * 1000)})`
           : "当前时段无点云");
-      hud.textContent = `点云: ${state.latestClouds.length}路/${totalPts}点 | ${frameInfo} | 仰角 ${(pitch * 180 / Math.PI).toFixed(0)}° | 高度Z=${targetZ.toFixed(1)}m`;
+      const modeTag = useWorld ? "世界视角(车动)" : "自车视角(车静)";
+      const vc = state.bagInfo && state.bagInfo.vehicle_config;
+      const vehTag = vc ? ` | 实车 ${vc.length}×${vc.width}×${vc.height}m` : "";
+      hud.textContent = `${modeTag}${vehTag} | 点云: ${state.latestClouds.length}路/${totalPts}点 | ${frameInfo} | 仰角 ${(pitch * 180 / Math.PI).toFixed(0)}°`;
     }
   }
 

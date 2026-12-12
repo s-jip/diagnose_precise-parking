@@ -86,9 +86,163 @@ def _classify_topic(name: str, mtype: str) -> str:
         return "image"
     if "pointcloudxyzirt" in low_t:
         return "lidar"
-    if "odometry" in low_t:
+    if "nav_msgs" in low_t and "odometry" in low_t:
         return "odom"
     return "other"
+
+
+def _pb_read_varint(buf: bytes, i: int) -> Tuple[Optional[int], int]:
+    v, shift, n = 0, 0, len(buf)
+    while i < n:
+        b = buf[i]
+        i += 1
+        v |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return v, i
+        shift += 7
+        if shift > 70:
+            return None, i
+    return None, i
+
+
+def _pb_parse_flat(buf: bytes) -> Optional[Dict[int, Any]]:
+    """轻量解析单层 Protobuf 字段，返回 {field_no: value}（重复字段保留最后一次，wire_type=2 保留原始 bytes）。"""
+    i, n = 0, len(buf)
+    fields: Dict[int, Any] = {}
+    while i < n:
+        tag, i = _pb_read_varint(buf, i)
+        if tag is None:
+            return None
+        fn, wt = tag >> 3, tag & 7
+        if fn <= 0 or fn > 500:
+            return None
+        if wt == 0:
+            v, i = _pb_read_varint(buf, i)
+            if v is None:
+                return None
+            fields[fn] = v
+        elif wt == 1:
+            if i + 8 > n:
+                return None
+            fields[fn] = struct.unpack_from("<d", buf, i)[0]
+            i += 8
+        elif wt == 5:
+            if i + 4 > n:
+                return None
+            fields[fn] = struct.unpack_from("<f", buf, i)[0]
+            i += 4
+        elif wt == 2:
+            ln, i = _pb_read_varint(buf, i)
+            if ln is None or i + ln > n:
+                return None
+            fields[fn] = buf[i : i + ln]
+            i += ln
+        else:
+            return None
+    return fields
+
+
+def _extract_vehicle_config(con: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    """从 /vehicle_config/mechanical_info 提取实车尺寸、原点位置及牵引车/挂车分段轮廓。"""
+    row = con.execute(
+        """
+        SELECT m.data FROM messages m
+        JOIN topics t ON m.topic_id = t.id
+        WHERE t.name = '/vehicle_config/mechanical_info'
+        LIMIT 1
+        """
+    ).fetchone()
+    if not row:
+        return None
+
+    dec = _maybe_decompress(bytes(row[0]))
+    if len(dec) < 16:
+        return None
+
+    endian = "<" if dec[1] in (1, 3) else ">"
+    top: Optional[Dict[int, Any]] = None
+    best_len = 0
+    for off in range(4, min(len(dec) - 4, 160), 4):
+        ln = struct.unpack_from(endian + "I", dec, off)[0]
+        if 16 <= ln <= len(dec) - off - 4 and ln > best_len:
+            parsed = _pb_parse_flat(dec[off + 4 : off + 4 + ln])
+            if parsed and (4 in parsed or 49 in parsed):
+                top = parsed
+                best_len = ln
+    if not top:
+        return None
+
+    def _f(d: Dict[int, Any], k: int, default: float = 0.0) -> float:
+        v = d.get(k)
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(float(v)) else default
+
+    def _s(d: Dict[int, Any], k: int) -> str:
+        v = d.get(k)
+        return v.decode("utf-8", "ignore").strip("\x00") if isinstance(v, (bytes, bytearray)) else ""
+
+    sub = _pb_parse_flat(top[49]) if isinstance(top.get(49), (bytes, bytearray)) else {}
+    sub = sub or {}
+
+    origin_frame = _s(top, 3)
+    vehicle_id = int(top.get(2, 0)) if isinstance(top.get(2), int) else 0
+    total_length = _f(top, 4)
+    width = _f(top, 5)
+    height = _f(sub, 13) or _f(top, 6) or 3.5
+
+    front_x = _f(sub, 2)
+    rear_x = _f(sub, 3)
+    half_width = _f(sub, 4) or (width * 0.5 if width > 0 else 0.0)
+
+    # 兼容未携带 f49 子结构的旧车型配置
+    if front_x <= 0 and total_length > 0:
+        front_overhang = _f(top, 7)
+        wheelbase = _f(top, 8)
+        if "rear_axle" in origin_frame.lower() and wheelbase > 0:
+            front_x = wheelbase + front_overhang
+            rear_x = front_x - total_length
+        else:
+            front_x = total_length * 0.5
+            rear_x = -total_length * 0.5
+
+    if front_x <= rear_x or half_width <= 0.2:
+        return None
+
+    tractor_front_x = _f(sub, 5) or front_x
+    tractor_rear_x = _f(sub, 6)
+    tractor_hw = (_f(sub, 11) * 0.5) if _f(sub, 11) > 0 else half_width
+    tractor_h = _f(sub, 13) or height
+
+    cfg: Dict[str, Any] = {
+        "vehicle_id": vehicle_id,
+        "origin_frame": origin_frame,
+        "length": round(front_x - rear_x, 3),
+        "width": round(half_width * 2.0, 3),
+        "height": round(height, 3),
+        "front_x": round(front_x, 3),
+        "rear_x": round(rear_x, 3),
+        "half_width": round(half_width, 3),
+    }
+
+    # 存在独立挂车段（如 EV75 集疏运牵引车 + 半挂车）
+    if tractor_rear_x < tractor_front_x - 1.0 and rear_x < tractor_rear_x - 1.0:
+        trailer_len = _f(top, 23)
+        trailer_w = _f(top, 24)
+        trailer_front_x = (rear_x + trailer_len) if trailer_len > 1.0 else (tractor_rear_x + 0.5)
+        trailer_front_x = min(trailer_front_x, tractor_front_x - 1.5)
+        cfg["tractor"] = {
+            "front_x": round(tractor_front_x, 3),
+            "rear_x": round(tractor_rear_x, 3),
+            "half_width": round(tractor_hw, 3),
+            "height": round(tractor_h, 3),
+        }
+        cfg["trailer"] = {
+            "front_x": round(trailer_front_x, 3),
+            "rear_x": round(rear_x, 3),
+            "half_width": round((trailer_w * 0.5) if trailer_w > 0.5 else half_width, 3),
+            "height": 1.55,
+        }
+
+    return cfg
 
 
 def get_bag_index(db3_path: str) -> Dict[str, Any]:
@@ -165,9 +319,20 @@ def get_bag_index(db3_path: str) -> Dict[str, Any]:
             topic_ids[tname].append(int(mid))
 
     duration_s = max(0.0, (end_ns - start_ns) / 1e9)
+
+    def _odom_sort_key(item: Dict[str, Any]) -> Tuple[int, str]:
+        n = item["name"].lower()
+        if "integratedloc_pose" in n and "backup" not in n:
+            return (0, n)
+        if "integratedloc_pose" in n:
+            return (1, n)
+        if "frontend_results" in n:
+            return (2, n)
+        return (3, n)
+
     images = sorted([m for m in topics_meta.values() if m["category"] == "image" and m["count"] > 0], key=lambda x: x["name"])
     lidars = sorted([m for m in topics_meta.values() if m["category"] == "lidar" and m["count"] > 0], key=lambda x: x["name"])
-    odoms = sorted([m for m in topics_meta.values() if m["category"] == "odom" and m["count"] > 0], key=lambda x: x["name"])
+    odoms = sorted([m for m in topics_meta.values() if m["category"] == "odom" and m["count"] > 0], key=_odom_sort_key)
     others = [m for m in topics_meta.values() if m["category"] == "other" and m["count"] > 0]
 
     lidar_range_ms: Optional[List[float]] = None
@@ -181,6 +346,16 @@ def get_bag_index(db3_path: str) -> Dict[str, Any]:
         i_min = min(m["start_rel_ms"] for m in images)
         i_max = max(m["end_rel_ms"] for m in images)
         image_range_ms = [round(i_min, 1), round(i_max, 1)]
+
+    vehicle_config = None
+    try:
+        _vc_con = sqlite3.connect(f"file:{abs_p}?mode=ro&immutable=1", uri=True)
+        try:
+            vehicle_config = _extract_vehicle_config(_vc_con)
+        finally:
+            _vc_con.close()
+    except Exception:
+        vehicle_config = None
 
     info = {
         "sig": sig,
@@ -200,6 +375,7 @@ def get_bag_index(db3_path: str) -> Dict[str, Any]:
         "topic_ts": topic_ts,
         "topic_ids": topic_ids,
         "zstd_available": zstd is not None,
+        "vehicle_config": vehicle_config,
     }
 
     with _CACHE_LOCK:
@@ -510,7 +686,7 @@ def decode_odom_series(db3_path: str, topic: str, step_ms: int = 200) -> List[Di
         rows.extend(con.execute(f"SELECT id, data FROM messages WHERE id IN ({ph})", batch).fetchall())
 
     rows.sort(key=lambda r: selected_ts.get(int(r[0]), 0))
-    series: List[Dict[str, Any]] = []
+    raw_items: List[Tuple[float, float, float, float, float, float, float, float, float]] = []
     for mid, blob in rows:
         try:
             dec = _maybe_decompress(bytes(blob))
@@ -531,17 +707,76 @@ def decode_odom_series(db3_path: str, topic: str, step_ms: int = 200) -> List[Di
             yaw_rad = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
             speed = math.hypot(vx, vy)
             ts_ns = selected_ts[int(mid)]
-            series.append({
-                "rel_ms": round((ts_ns - start_ns) / 1e6, 1),
-                "px": round(px, 6),
-                "py": round(py, 6),
-                "pz": round(pz, 3),
-                "yaw_deg": round(math.degrees(yaw_rad), 2),
-                "speed": round(speed, 3),
-                "vx": round(vx, 3),
-                "vy": round(vy, 3),
-                "wz": round(wz, 3),
-            })
+            raw_items.append((
+                (ts_ns - start_ns) / 1e6, px, py, pz, yaw_rad, speed, vx, vy, wz
+            ))
         except Exception:
             continue
+
+    if not raw_items:
+        return []
+
+    # 自动识别经纬度(度/弧度)或局部米制坐标，并旋转对齐到初始车头朝向(+X)
+    px0, py0, pz0, yaw0 = raw_items[0][1], raw_items[0][2], raw_items[0][3], raw_items[0][4]
+    span_x = max(abs(it[1] - px0) for it in raw_items)
+    span_y = max(abs(it[2] - py0) for it in raw_items)
+    t_low = (topic or "").lower()
+    if 1.0 < abs(px0) <= 90.0 and 1.0 < abs(py0) <= 180.0 and span_x < 0.05 and span_y < 0.05:
+        coord_mode = "latlon_deg"
+    elif "frontend" in t_low and 0.05 < abs(px0) <= 1.58 and 0.05 < abs(py0) <= 3.15 and span_x < 0.01 and span_y < 0.01:
+        coord_mode = "latlon_rad"
+    else:
+        coord_mode = "xy_m"
+
+    c0, s0 = math.cos(yaw0), math.sin(yaw0)
+    cos_lat0 = math.cos(math.radians(px0) if coord_mode == "latlon_deg" else px0)
+    r_earth = 6378137.0
+
+    series: List[Dict[str, Any]] = []
+    for rel_ms, px, py, pz, yaw_rad, speed, vx, vy, wz in raw_items:
+        if coord_mode == "latlon_deg":
+            east = math.radians(py - py0) * r_earth * cos_lat0
+            north = math.radians(px - px0) * r_earth
+        elif coord_mode == "latlon_rad":
+            east = (py - py0) * r_earth * cos_lat0
+            north = (px - px0) * r_earth
+        else:
+            east = px - px0
+            north = py - py0
+
+        x_m = east * c0 + north * s0
+        y_m = -east * s0 + north * c0
+        rel_yaw = math.atan2(math.sin(yaw_rad - yaw0), math.cos(yaw_rad - yaw0))
+        series.append({
+            "rel_ms": round(rel_ms, 1),
+            "px": round(px, 6),
+            "py": round(py, 6),
+            "pz": round(pz, 3),
+            "x_m": round(x_m, 4),
+            "y_m": round(y_m, 4),
+            "z_m": round(pz - pz0, 3),
+            "rel_yaw": round(rel_yaw, 5),
+            "yaw_deg": round(math.degrees(yaw_rad), 2),
+            "speed": round(speed, 3),
+            "vx": round(vx, 3),
+            "vy": round(vy, 3),
+            "wz": round(wz, 3),
+        })
+
+    # 若包内 twist 全为 0，则按相邻位置差分估算实时车速
+    if max(s["speed"] for s in series) < 1e-3 and len(series) >= 2:
+        for i in range(len(series)):
+            j0 = max(0, i - 1)
+            j1 = min(len(series) - 1, i + 1)
+            dt = (series[j1]["rel_ms"] - series[j0]["rel_ms"]) / 1000.0
+            if dt > 0.01:
+                dx = series[j1]["x_m"] - series[j0]["x_m"]
+                dy = series[j1]["y_m"] - series[j0]["y_m"]
+                cy = math.cos(series[i]["rel_yaw"])
+                sy = math.sin(series[i]["rel_yaw"])
+                vx_est = (dx * cy + dy * sy) / dt
+                spd_est = math.hypot(dx, dy) / dt
+                series[i]["speed"] = round(spd_est, 3)
+                series[i]["vx"] = round(vx_est, 3)
+
     return series

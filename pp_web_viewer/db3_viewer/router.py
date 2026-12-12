@@ -264,6 +264,7 @@ def db3_info(db3_path: str = Query(...)):
         "odoms": idx["odoms"],
         "others_count": idx["others_count"],
         "zstd_available": idx["zstd_available"],
+        "vehicle_config": idx.get("vehicle_config"),
     }
 
 
