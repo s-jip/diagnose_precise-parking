@@ -335,7 +335,7 @@
     const tabEl = document.createElement("div");
     tabEl.className = "tab";
     tabEl.id = "tab-db3";
-    tabEl.textContent = "4. DB3 播包回放";
+    tabEl.textContent = "4. .db3 播包回放";
     tabEl.onclick = function () {
       if (typeof window.switchTab === "function") {
         window.switchTab("db3", tabEl);
@@ -351,7 +351,6 @@
       <div class="db3-main cam-collapsed" id="db3MainGrid">
         <div class="db3-pane" id="db3LidarPane">
           <div class="db3-pane-head">
-            <strong>3D 激光雷达点云</strong>
             <select id="db3ColorMode">
               <option value="sensor">按雷达着色</option>
               <option value="height">按高度(Z)着色</option>
@@ -410,10 +409,10 @@
             <option value="4">4.0x</option>
           </select>
           <label style="display:inline-flex;align-items:center;gap:4px;color:#cbd5e1;cursor:pointer">
-            <input type="checkbox" id="db3LoopChk" checked />循环
+            <input type="checkbox" id="db3LoopChk" />循环
           </label>
           <label style="display:inline-flex;align-items:center;gap:4px;color:#34d399;cursor:pointer" title="仅在雷达有录包的时间段内循环播放">
-            <input type="checkbox" id="db3OnlyLidarChk" />仅播点云段
+            <input type="checkbox" id="db3OnlyLidarChk" checked />仅播点云段
           </label>
           <span id="db3CurTimeLabel" style="font-family:monospace;min-width:56px;text-align:right">0.0s</span>
           <div class="db3-scrub-wrap">
