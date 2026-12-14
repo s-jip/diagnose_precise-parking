@@ -759,7 +759,7 @@
     closeFolderModal();
     await loadLogs();
     if (typeof syncDb3 === "boolean" && window.Db3Player && typeof window.Db3Player.onLogDirLoaded === "function") {
-      window.Db3Player.onLogDirLoaded(dirPath, syncDb3);
+      window.Db3Player.onLogDirLoaded(dirPath, syncDb3, currentJiraId);
     }
   }
 
@@ -802,6 +802,9 @@
         ? ` → 已归档至 ${data.meta.project_name}/${data.meta.license_plate}/${data.meta.log_date}/${data.meta.jira_id}`
         : "";
       setStatus(`上传完成 (${data.saved_files.join(", ")})${metaTip}，开始自动解析...`);
+      if (window.Db3Player && typeof window.Db3Player.reset === "function") {
+      window.Db3Player.reset("未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）", logInput.value);
+    }
       await loadLogs();
     } catch (e) {
       setStatus("上传失败: " + e.message);
@@ -2417,8 +2420,8 @@
     }
   }
 </script>
-<script src="/static/ai_drawer.js?v=20261212"></script>
-<script src="/static/jira_modal.js?v=20261212"></script>
-<script src="/static/db3_player.js?v=20261212"></script>
+<script src="/static/ai_drawer.js?v=20261214"></script>
+<script src="/static/jira_modal.js?v=20261214"></script>
+<script src="/static/db3_player.js?v=20261214"></script>
 </body>
 </html>

@@ -7,6 +7,14 @@ _RE_TIMES_BEGIN = re.compile(r"PRECISE\s+PARKING\s+(\d+)\s+TIMES\s+BEGIN", re.IG
 _RE_TIMES_END = re.compile(r"PRECISE\s+PARKING\s+(\d+)\s+TIMES\s+END", re.IGNORECASE)
 _RE_RD = re.compile(r"\brd\s*=\s*([+-]?\d+(?:\.\d+)?)")
 _RE_CLOUD_SIZE = re.compile(r"cloud_size\s*:\s*\[?\s*(\d+)\s*\]?", re.IGNORECASE)
+_RE_LIDAR_SYNC = re.compile(
+    r"abs\|\s*([A-Za-z0-9_]+)\[\s*([+-]?\d+(?:\.\d+)?)\s*\]\s*-\s*([A-Za-z0-9_]+)\[\s*([+-]?\d+(?:\.\d+)?)\s*\]\s*\|\s*([<>]=?)\s*sync_interval\[\s*([+-]?\d+(?:\.\d+)?)\s*\]",
+    re.IGNORECASE,
+)
+_RE_LIDAR_ISSUE_KW = re.compile(
+    r"(crelidcloqueimp|sync_interval|cloud_size|lidar|point[_\s]?cloud|front_cloud|rear_cloud)",
+    re.IGNORECASE,
+)
 _RE_INIT_FROM = re.compile(r"Init\s+Value\s+From\s+([A-Za-z][A-Za-z0-9 _\-]{1,32})", re.IGNORECASE)
 _RE_ICP_RES = re.compile(r"icp_score_result\s*:\s*(true|false)", re.IGNORECASE)
 _RE_INLIER_CNT = re.compile(r"inlier_count\s*:\s*\[?\s*([+-]?\d+(?:\.\d+)?)")
@@ -173,6 +181,204 @@ def _is_qc_device(device_id: str, qcid: str) -> bool:
     return False
 
 
+def _hms_to_float_sec(hms: str) -> Optional[float]:
+    m = re.match(r"^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?", (hms or "").strip())
+    if not m:
+        return None
+    h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (0 <= h <= 23 and 0 <= mi <= 59 and 0 <= s <= 59):
+        return None
+    frac = float("0." + m.group(4)) if m.group(4) else 0.0
+    return h * 3600.0 + mi * 60.0 + s + frac
+
+
+def _new_lidar_stats() -> Dict[str, Any]:
+    return {
+        "cre_lines": 0,
+        "cloud_sizes": [],
+        "zero_cloud_cnt": 0,
+        "zero_cloud_samples": [],
+        "low_cloud_cnt": 0,
+        "low_cloud_samples": [],
+        "sync_total": 0,
+        "sync_diffs": [],
+        "sync_intervals": set(),
+        "sync_bad_cnt": 0,
+        "sync_bad_samples": [],
+        "zero_ts_cnt": 0,
+        "zero_ts_samples": [],
+        "prev_ts": None,
+        "prev_line": 0,
+        "gap_cnt": 0,
+        "max_gap": 0.0,
+        "gap_samples": [],
+        "warn_buckets": {},
+    }
+
+
+def _feed_lidar_line(stats: Dict[str, Any], lineno: int, line: str, hms: str) -> None:
+    if "creLidCloQueImp" in line:
+        stats["cre_lines"] += 1
+        cur_ts: Optional[float] = None
+        matched_any = False
+
+        m_sync = _RE_LIDAR_SYNC.search(line)
+        if m_sync:
+            matched_any = True
+            n1, t1_s, n2, t2_s, op, iv_s = m_sync.groups()
+            t1, t2, iv = float(t1_s), float(t2_s), float(iv_s)
+            diff = abs(t1 - t2)
+            stats["sync_total"] += 1
+            stats["sync_diffs"].append(diff)
+            stats["sync_intervals"].add(round(iv, 4))
+
+            if t1 <= 0.0 or t2 <= 0.0:
+                stats["zero_ts_cnt"] += 1
+                if len(stats["zero_ts_samples"]) < 5:
+                    stats["zero_ts_samples"].append((lineno, hms, n1, t1, n2, t2))
+            if op in (">", ">=") or diff >= iv:
+                stats["sync_bad_cnt"] += 1
+                if len(stats["sync_bad_samples"]) < 6:
+                    stats["sync_bad_samples"].append((lineno, hms, diff, iv, op))
+
+            cand_ts = max(t1, t2)
+            if cand_ts > 1e9:
+                cur_ts = cand_ts
+
+        m_cs = _RE_CLOUD_SIZE.search(line)
+        if m_cs:
+            matched_any = True
+            cs = int(m_cs.group(1))
+            stats["cloud_sizes"].append(cs)
+            if cs == 0:
+                stats["zero_cloud_cnt"] += 1
+                if len(stats["zero_cloud_samples"]) < 6:
+                    stats["zero_cloud_samples"].append((lineno, hms, cs))
+            elif cs < 100:
+                stats["low_cloud_cnt"] += 1
+                if len(stats["low_cloud_samples"]) < 6:
+                    stats["low_cloud_samples"].append((lineno, hms, cs))
+
+        if cur_ts is None:
+            cur_ts = _hms_to_float_sec(hms)
+        if cur_ts is not None:
+            if stats["prev_ts"] is not None:
+                gap = cur_ts - stats["prev_ts"]
+                if 1.5 < gap < 3600.0:
+                    stats["gap_cnt"] += 1
+                    if gap > stats["max_gap"]:
+                        stats["max_gap"] = gap
+                    if len(stats["gap_samples"]) < 5:
+                        stats["gap_samples"].append((stats["prev_line"], lineno, hms, gap))
+            stats["prev_ts"] = cur_ts
+            stats["prev_line"] = lineno
+
+        if not matched_any:
+            key = _norm_err_key(line)
+            b = stats["warn_buckets"].setdefault(
+                key, {"count": 0, "first_line": lineno, "first_ts": hms, "text": _short_err_text(line)}
+            )
+            b["count"] += 1
+        return
+
+    # 捕获同日志文件内与雷达/点云/同步相关的 WARN 或 ERROR
+    if ("[WARN]" in line or "[WARNING]" in line or _is_error_line(line)) and _RE_LIDAR_ISSUE_KW.search(line):
+        key = _norm_err_key(line)
+        b = stats["warn_buckets"].setdefault(
+            key, {"count": 0, "first_line": lineno, "first_ts": hms, "text": _short_err_text(line)}
+        )
+        b["count"] += 1
+
+
+def _format_lidar_summary(stats: Dict[str, Any], is_active_task: bool) -> List[str]:
+    out: List[str] = []
+    reasons: List[str] = []
+
+    if stats["cre_lines"] == 0 and not stats["cloud_sizes"]:
+        if is_active_task:
+            reasons.append("雷达无数据(任务区间内未打印 creLidCloQueImp 点云帧)")
+    if stats["zero_cloud_cnt"] > 0:
+        reasons.append(f"雷达空点云(cloud_size=0 共 {stats['zero_cloud_cnt']} 帧)")
+    if stats["zero_ts_cnt"] > 0:
+        reasons.append(f"单侧雷达无数据/时间戳为0(共 {stats['zero_ts_cnt']} 帧)")
+    if stats["sync_bad_cnt"] > 0:
+        reasons.append(f"时间同步异常(|rear-front|超 sync_interval 共 {stats['sync_bad_cnt']} 帧)")
+    if stats["low_cloud_cnt"] > 0:
+        reasons.append(f"点云不足(<100点 共 {stats['low_cloud_cnt']} 帧)")
+    if stats["gap_cnt"] > 0:
+        reasons.append(f"雷达数据断流(帧间隔>1.5s 共 {stats['gap_cnt']} 次，最大 {stats['max_gap']:.2f}s)")
+    if stats["warn_buckets"] and not reasons:
+        reasons.append(f"存在雷达相关 WARN/ERROR 告警({len(stats['warn_buckets'])} 类)")
+
+    if reasons:
+        out.append("- 雷达数据综合判定: 异常 -> 细分原因: " + "；".join(reasons))
+    elif stats["cre_lines"] == 0 and not is_active_task:
+        out.append("- 雷达数据综合判定: 该时间窗未打印 creLidCloQueImp（未触发精停时通常不进入点云同步）且无雷达告警")
+    else:
+        out.append("- 雷达数据综合判定: 正常（时间同步、点云数量与连续性均无异常）")
+
+    # 1) 时间同步明细
+    if stats["sync_total"] > 0:
+        diffs = stats["sync_diffs"]
+        iv_str = "/".join(f"{v:.3f}s" for v in sorted(stats["sync_intervals"]))
+        sync_line = (
+            f"- 雷达时间同步(creLidCloQueImp): 共 {stats['sync_total']} 帧, "
+            f"|rear-front| 范围=[{min(diffs):.6f}s, {max(diffs):.6f}s], 均值={sum(diffs)/len(diffs):.6f}s, "
+            f"阈值 sync_interval={iv_str}"
+        )
+        if stats["sync_bad_cnt"] > 0:
+            samp = "; ".join(
+                f"差值={d:.4f}s {op} {iv:.3f}s (@[行 {ln}] {ts})"
+                for ln, ts, d, iv, op in stats["sync_bad_samples"]
+            )
+            sync_line += f" | 超限 {stats['sync_bad_cnt']} 帧: {samp}"
+        else:
+            sync_line += " | 全部满足 < sync_interval"
+        out.append(sync_line)
+
+    if stats["zero_ts_cnt"] > 0:
+        samp = "; ".join(
+            f"{n1}={t1:.3f}, {n2}={t2:.3f} (@[行 {ln}] {ts})"
+            for ln, ts, n1, t1, n2, t2 in stats["zero_ts_samples"]
+        )
+        out.append(f"  * 单侧雷达时间戳异常(<=0): {samp}")
+
+    # 2) 点云数量明细
+    cs_list = stats["cloud_sizes"]
+    if cs_list:
+        cs_line = (
+            f"- 点云数量(cloud_size): 共 {len(cs_list)} 帧, "
+            f"范围=[{min(cs_list)}, {max(cs_list)}], 均值={sum(cs_list)/len(cs_list):.0f}"
+        )
+        if stats["zero_cloud_cnt"] > 0:
+            samp = "; ".join(f"cloud_size=0 (@[行 {ln}] {ts})" for ln, ts, _ in stats["zero_cloud_samples"])
+            cs_line += f" | 空点云(=0)共 {stats['zero_cloud_cnt']} 帧: {samp}"
+        if stats["low_cloud_cnt"] > 0:
+            samp = "; ".join(f"cloud_size={v} (@[行 {ln}] {ts})" for ln, ts, v in stats["low_cloud_samples"])
+            cs_line += f" | 点云不足(<100点)共 {stats['low_cloud_cnt']} 帧: {samp}"
+        if stats["zero_cloud_cnt"] == 0 and stats["low_cloud_cnt"] == 0:
+            cs_line += " | 无空点云或点云不足(<100点)情况"
+        out.append(cs_line)
+    elif is_active_task:
+        out.append("- 点云数量(cloud_size): 本次任务区间内未打印任何点云帧（疑似雷达无数据）")
+
+    # 3) 帧间断流明细
+    if stats["gap_cnt"] > 0:
+        samp = "; ".join(
+            f"[行 {p_ln}]->[行 {ln}] 间隔 {g:.2f}s ({ts})"
+            for p_ln, ln, ts, g in stats["gap_samples"]
+        )
+        out.append(f"- 雷达帧间断流(>1.5s): 共 {stats['gap_cnt']} 次, 最大 {stats['max_gap']:.2f}s | {samp}")
+
+    # 4) 其他雷达相关 WARN/ERROR
+    if stats["warn_buckets"]:
+        ordered = sorted(stats["warn_buckets"].values(), key=lambda x: (-x["count"], x["first_line"]))
+        for item in ordered[:4]:
+            out.append(f"  * 雷达告警 [行 {item['first_line']}] ({item['first_ts']}, 共{item['count']}次): {item['text']}")
+
+    return out
+
+
 def _analyze_task_branch(
     log_path: str,
     task: Dict[str, Any],
@@ -214,8 +420,7 @@ def _analyze_task_branch(
     first_enable: Optional[Tuple[int, str, Dict[str, str]]] = None
     pre_enable: Optional[Tuple[int, str, Dict[str, str]]] = None
 
-    cloud_sizes: List[int] = []
-    low_cloud_samples: List[Tuple[int, str, int]] = []
+    lidar_stats = _new_lidar_stats()
     init_counter: Counter = Counter()
     init_samples: Dict[str, List[Tuple[int, str]]] = {}
 
@@ -282,14 +487,8 @@ def _analyze_task_branch(
             if first_enable is None and "TASKMGR:" in line and "[enable:" in line:
                 first_enable = (lineno, _extract_hms(line), _parse_taskmgr_line(line))
 
-            # 2) creLidCloQueImp -> cloud_size
-            if "creLidCloQueImp" in line and "cloud_size" in line:
-                m_cs = _RE_CLOUD_SIZE.search(line)
-                if m_cs:
-                    cs = int(m_cs.group(1))
-                    cloud_sizes.append(cs)
-                    if cs < 100 and len(low_cloud_samples) < 6:
-                        low_cloud_samples.append((lineno, _extract_hms(line), cs))
+            # 2) 雷达数据状态（creLidCloQueImp 时间同步 / cloud_size / 断流 / 雷达告警）
+            _feed_lidar_line(lidar_stats, lineno, line, _extract_hms(line))
 
             # 3) Init Value From
             if "Init Value From" in line:
@@ -405,21 +604,8 @@ def _analyze_task_branch(
     # [3] 过程关键链路指标
     lines.append("")
     lines.append("### [3] 任务过程关键链路指标")
-    # 3.1 cloud_size
-    if cloud_sizes:
-        low_cnt = sum(1 for v in cloud_sizes if v < 100)
-        cs_line = (
-            f"- 点云帧数(creLidCloQueImp -> cloud_size): 共 {len(cloud_sizes)} 帧, "
-            f"范围=[{min(cloud_sizes)}, {max(cloud_sizes)}], 均值={sum(cloud_sizes)/len(cloud_sizes):.0f}"
-        )
-        if low_cnt > 0:
-            samp = "; ".join(f"cloud_size={v} (@[行 {ln}] {ts})" for ln, ts, v in low_cloud_samples)
-            cs_line += f" | 异常偏少(<100点)共 {low_cnt} 帧: {samp}"
-        else:
-            cs_line += " | 无点云过少(<100点)情况"
-        lines.append(cs_line)
-    else:
-        lines.append("- 点云帧数(creLidCloQueImp -> cloud_size): 本次任务未打印")
+    # 3.1 雷达数据综合核查（时间同步 / 点云数量 / 雷达无数据或断流）
+    lines.extend(_format_lidar_summary(lidar_stats, is_active_task=True))
 
     # 3.2 Init Value From
     if init_counter:
@@ -497,6 +683,10 @@ def _analyze_time_window_branch(
     rd_records: List[Tuple[int, str, float]] = []
     tm_states: List[Tuple[int, str, Dict[str, str]]] = []
     last_tm_sig: Optional[Tuple[str, ...]] = None
+    tm_total = 0
+    enable_vals: Counter = Counter()
+    arrival_vals: Counter = Counter()
+    lidar_stats = _new_lidar_stats()
     error_buckets: Dict[str, Dict[str, Any]] = {}
     matched_lines = 0
     first_hit_line = 0
@@ -526,7 +716,10 @@ def _analyze_time_window_branch(
                     rd_records.append((lineno, hms, float(m_rd.group(1))))
 
             if "TASKMGR:" in line and "[enable:" in line:
+                tm_total += 1
                 d = _parse_taskmgr_line(line)
+                enable_vals[d.get("enable", "") or "(空)"] += 1
+                arrival_vals[d.get("arrival", "") or "(空)"] += 1
                 sig = (
                     d.get("enable", ""),
                     d.get("arrival", ""),
@@ -539,6 +732,8 @@ def _analyze_time_window_branch(
                     last_tm_sig = sig
                     if len(tm_states) < 10:
                         tm_states.append((lineno, hms, d))
+
+            _feed_lidar_line(lidar_stats, lineno, line, hms)
 
             if _is_error_line(line):
                 key = _norm_err_key(line)
@@ -573,8 +768,17 @@ def _analyze_time_window_branch(
         lines.append("- 该范围内未出现 rd= 记录")
 
     lines.append("")
-    lines.append("### [2] TASKMGR 触发与任务字段状态变化")
+    lines.append("### [2] TASKMGR 触发与设备到位信号核对")
     if tm_states:
+        en_s = ", ".join(f"{k}×{v}" for k, v in enable_vals.most_common())
+        ar_s = ", ".join(f"{k}×{v}" for k, v in arrival_vals.most_common())
+        flags = []
+        if arrival_vals.get("1", 0) == 0:
+            flags.append("【设备到位信号缺失(arrival始终非1)】")
+        if enable_vals.get("1", 0) == 0:
+            flags.append("【精停使能未触发(enable始终非1)】")
+        flag_txt = (" -> " + " ".join(flags)) if flags else ""
+        lines.append(f"- 窗口统计(共 {tm_total} 条): enable={{{en_s}}}, arrival={{{ar_s}}}{flag_txt}")
         for ln, ts, d in tm_states:
             lines.append(
                 f"- [行 {ln}] ({ts}): enable={d.get('enable', '-')}, arrival={d.get('arrival', '-')}, "
@@ -585,7 +789,11 @@ def _analyze_time_window_branch(
         lines.append("- 该范围内未出现 TASKMGR enable 行")
 
     lines.append("")
-    lines.append("### [3] 该时间段附近 ERROR 摘要（已去重）")
+    lines.append("### [3] 该时间段雷达数据核查")
+    lines.extend(_format_lidar_summary(lidar_stats, is_active_task=False))
+
+    lines.append("")
+    lines.append("### [4] 该时间段附近 ERROR 摘要（已去重）")
     if error_buckets:
         ordered = sorted(error_buckets.values(), key=lambda x: (-x["count"], x["first_line"]))
         for item in ordered[:10]:

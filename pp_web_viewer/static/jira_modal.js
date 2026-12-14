@@ -412,4 +412,45 @@
   } else {
     mountJiraUi();
   }
+
+  window.JiraModal = Object.assign(window.JiraModal || {}, {
+    openForDb3Only: async function (jiraId) {
+      if (typeof openJiraModal === "function") {
+        openJiraModal();
+      }
+
+      const idInput = document.getElementById("jiraIdInput");
+      const cleanId = String(jiraId || "").trim();
+      if (idInput) {
+        idInput.value = cleanId;
+      }
+      if (!cleanId) return;
+
+      if (typeof fetchJiraIssue === "function") {
+        await fetchJiraIssue();
+      }
+
+      // 将日志压缩包下拉框强制置为空，仅保留 .db3 供选择下载
+      const fileSel = document.getElementById("jiraFileSelect");
+      if (fileSel) {
+        const hasEmpty = Array.from(fileSel.options).some(o => o.value === "");
+        if (!hasEmpty) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "（不下载日志，仅下载 .db3）";
+          fileSel.insertBefore(opt, fileSel.firstChild);
+        }
+        fileSel.value = "";
+        fileSel.dispatchEvent(new Event("change"));
+      }
+
+      const db3Sel = document.getElementById("jiraDb3Select");
+      if (db3Sel) {
+        db3Sel.focus();
+      }
+      if (typeof updateDownloadBtnState === "function") {
+        updateDownloadBtnState();
+      }
+    },
+  });
 })();

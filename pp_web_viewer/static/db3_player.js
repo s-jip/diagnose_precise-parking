@@ -41,7 +41,7 @@
     curRelMs: 0,
     durationMs: 0,
     lidarRangeMs: null,
-    onlyLidarRange: false,
+    onlyLidarRange: true,
     playing: false,
     speed: 1.0,
     loop: false,
@@ -277,7 +277,9 @@
     state.curRelMs = 0;
     state.durationMs = 0;
     state.lidarRangeMs = null;
-    state.onlyLidarRange = false;
+    state.onlyLidarRange = true;
+    state.lidarPendingMs = null;
+    state.camPendingMs = null;
     state.lastLidarSig = "";
     state.lastCamSig = "";
     state.latestClouds = [];
@@ -314,7 +316,10 @@
     if (endLbl) endLbl.textContent = "0.0s";
 
     const onlyChk = document.getElementById("db3OnlyLidarChk");
-    if (onlyChk) onlyChk.checked = false;
+    if (onlyChk) {
+      onlyChk.checked = true;
+      onlyChk.disabled = false;
+    }
 
     const tele = document.getElementById("db3Telemetry");
     if (tele) {
@@ -576,7 +581,25 @@
     return !!(p && p.classList.contains("active"));
   }
 
-  async function loadDb3FromIssueDir(logDir) {
+  function extractJiraIdForFallback(logDir, hintJiraId) {
+    const pat = /([A-Z]{2,10}-\d{3,8})/i;
+    // 1. 优先从刚加载的日志单号参数匹配
+    const h = String(hintJiraId || "").trim();
+    if (h && h !== "未说明") {
+      const mh = h.match(pat);
+      if (mh) return mh[1].toUpperCase();
+    }
+    // 2. 从目录名匹配（兼容 HH-259056_215919 这类带后缀目录）
+    const dir = String(logDir || "").trim();
+    if (dir) {
+      const base = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+      const md = base.match(pat) || dir.match(pat);
+      if (md) return md[1].toUpperCase();
+    }
+    return "";
+  }
+
+  async function loadDb3FromIssueDir(logDir, hintJiraId) {
     const dir = (logDir || "").trim();
     if (!dir) {
       resetPlayerView("未选择日志单号目录");
@@ -592,8 +615,17 @@
       const files = data.files || [];
       if (files.length > 0) {
         await loadBag(files[0].path);
-      } else {
-        resetPlayerView("当前单号目录的 -db3 文件夹中暂无 .db3 文件");
+        return;
+      }
+
+      const jiraId = extractJiraIdForFallback(dir, hintJiraId);
+      resetPlayerView(
+        jiraId
+          ? `当前目录暂无 .db3，已自动打开「拉取JIRA单」检索 ${jiraId} 的 .db3`
+          : "当前单号目录的 -db3 文件夹中暂无 .db3 文件"
+      );
+      if (window.JiraModal && typeof window.JiraModal.openForDb3Only === "function") {
+        window.JiraModal.openForDb3Only(jiraId);
       }
     } catch (_) {
       resetPlayerView("读取当前目录 -db3 失败");
@@ -638,20 +670,23 @@
         bandEl.style.width = `${widthPct.toFixed(2)}%`;
         bandEl.style.display = "block";
 
+        initRelMs = ls;
+        state.onlyLidarRange = true;
+        if (onlyChk) {
+          onlyChk.checked = true;
+          onlyChk.disabled = false;
+        }
         const isPartialLidar = ls > 2000 || (state.durationMs - le) > 2000;
         if (isPartialLidar) {
-          initRelMs = ls;
-          state.onlyLidarRange = true;
-          onlyChk.checked = true;
           rangeHint = ` | 点云 ${(ls / 1000).toFixed(1)}s~${(le / 1000).toFixed(1)}s`;
-        } else {
-          state.onlyLidarRange = false;
-          onlyChk.checked = false;
         }
       } else {
         bandEl.style.display = "none";
         state.onlyLidarRange = false;
-        onlyChk.checked = false;
+        if (onlyChk) {
+          onlyChk.checked = false;
+          onlyChk.disabled = true;
+        }
       }
 
       state.curRelMs = initRelMs;
@@ -1305,14 +1340,21 @@
         await loadBag(db3Path);
       }
     },
-    onLogDirLoaded: async function (logDir, syncDb3) {
+    onLogDirLoaded: async function (logDir, syncDb3, hintJiraId) {
       if (!state.mounted) mountUI();
       state.syncedLogDir = (logDir || "").trim();
       if (!syncDb3) {
-        resetPlayerView(".db3（可在「选择文件夹」勾选同步 db3，或点击「上传 .db3」）");
+        resetPlayerView("未勾选同步 .db3（可在「选择文件夹」勾选同步 db3，或点击「上传 .db3」）");
         return;
       }
-      await loadDb3FromIssueDir(state.syncedLogDir);
+      await loadDb3FromIssueDir(state.syncedLogDir, hintJiraId);
+    },
+    reset: function (statusText, logDir) {
+      if (!state.mounted) mountUI();
+      if (typeof logDir === "string") {
+        state.syncedLogDir = logDir.trim();
+      }
+      resetPlayerView(statusText || "未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）");
     },
   };
 

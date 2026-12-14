@@ -6,9 +6,6 @@ nohup uvicorn server:app --host 0.0.0.0 --port 8080 > viewer.log 2>&1 &
 
 #访问网址（我的网络IP：10.163.229.228   公司WiFi ip:10.65.196.82）
 http://localhost:8080
-http://10.163.229.228:8080
-
-http://10.65.196.82:8080
 
 #工具位置修改
 /home/uto/analysis_tool/src/read_log_tool  #（修改为真实位置）
