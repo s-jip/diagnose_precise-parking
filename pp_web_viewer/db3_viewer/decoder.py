@@ -91,160 +91,6 @@ def _classify_topic(name: str, mtype: str) -> str:
     return "other"
 
 
-def _pb_read_varint(buf: bytes, i: int) -> Tuple[Optional[int], int]:
-    v, shift, n = 0, 0, len(buf)
-    while i < n:
-        b = buf[i]
-        i += 1
-        v |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return v, i
-        shift += 7
-        if shift > 70:
-            return None, i
-    return None, i
-
-
-def _pb_parse_flat(buf: bytes) -> Optional[Dict[int, Any]]:
-    """轻量解析单层 Protobuf 字段，返回 {field_no: value}（重复字段保留最后一次，wire_type=2 保留原始 bytes）。"""
-    i, n = 0, len(buf)
-    fields: Dict[int, Any] = {}
-    while i < n:
-        tag, i = _pb_read_varint(buf, i)
-        if tag is None:
-            return None
-        fn, wt = tag >> 3, tag & 7
-        if fn <= 0 or fn > 500:
-            return None
-        if wt == 0:
-            v, i = _pb_read_varint(buf, i)
-            if v is None:
-                return None
-            fields[fn] = v
-        elif wt == 1:
-            if i + 8 > n:
-                return None
-            fields[fn] = struct.unpack_from("<d", buf, i)[0]
-            i += 8
-        elif wt == 5:
-            if i + 4 > n:
-                return None
-            fields[fn] = struct.unpack_from("<f", buf, i)[0]
-            i += 4
-        elif wt == 2:
-            ln, i = _pb_read_varint(buf, i)
-            if ln is None or i + ln > n:
-                return None
-            fields[fn] = buf[i : i + ln]
-            i += ln
-        else:
-            return None
-    return fields
-
-
-def _extract_vehicle_config(con: sqlite3.Connection) -> Optional[Dict[str, Any]]:
-    """从 /vehicle_config/mechanical_info 提取实车尺寸、原点位置及牵引车/挂车分段轮廓。"""
-    row = con.execute(
-        """
-        SELECT m.data FROM messages m
-        JOIN topics t ON m.topic_id = t.id
-        WHERE t.name = '/vehicle_config/mechanical_info'
-        LIMIT 1
-        """
-    ).fetchone()
-    if not row:
-        return None
-
-    dec = _maybe_decompress(bytes(row[0]))
-    if len(dec) < 16:
-        return None
-
-    endian = "<" if dec[1] in (1, 3) else ">"
-    top: Optional[Dict[int, Any]] = None
-    best_len = 0
-    for off in range(4, min(len(dec) - 4, 160), 4):
-        ln = struct.unpack_from(endian + "I", dec, off)[0]
-        if 16 <= ln <= len(dec) - off - 4 and ln > best_len:
-            parsed = _pb_parse_flat(dec[off + 4 : off + 4 + ln])
-            if parsed and (4 in parsed or 49 in parsed):
-                top = parsed
-                best_len = ln
-    if not top:
-        return None
-
-    def _f(d: Dict[int, Any], k: int, default: float = 0.0) -> float:
-        v = d.get(k)
-        return float(v) if isinstance(v, (int, float)) and math.isfinite(float(v)) else default
-
-    def _s(d: Dict[int, Any], k: int) -> str:
-        v = d.get(k)
-        return v.decode("utf-8", "ignore").strip("\x00") if isinstance(v, (bytes, bytearray)) else ""
-
-    sub = _pb_parse_flat(top[49]) if isinstance(top.get(49), (bytes, bytearray)) else {}
-    sub = sub or {}
-
-    origin_frame = _s(top, 3)
-    vehicle_id = int(top.get(2, 0)) if isinstance(top.get(2), int) else 0
-    total_length = _f(top, 4)
-    width = _f(top, 5)
-    height = _f(sub, 13) or _f(top, 6) or 3.5
-
-    front_x = _f(sub, 2)
-    rear_x = _f(sub, 3)
-    half_width = _f(sub, 4) or (width * 0.5 if width > 0 else 0.0)
-
-    # 兼容未携带 f49 子结构的旧车型配置
-    if front_x <= 0 and total_length > 0:
-        front_overhang = _f(top, 7)
-        wheelbase = _f(top, 8)
-        if "rear_axle" in origin_frame.lower() and wheelbase > 0:
-            front_x = wheelbase + front_overhang
-            rear_x = front_x - total_length
-        else:
-            front_x = total_length * 0.5
-            rear_x = -total_length * 0.5
-
-    if front_x <= rear_x or half_width <= 0.2:
-        return None
-
-    tractor_front_x = _f(sub, 5) or front_x
-    tractor_rear_x = _f(sub, 6)
-    tractor_hw = (_f(sub, 11) * 0.5) if _f(sub, 11) > 0 else half_width
-    tractor_h = _f(sub, 13) or height
-
-    cfg: Dict[str, Any] = {
-        "vehicle_id": vehicle_id,
-        "origin_frame": origin_frame,
-        "length": round(front_x - rear_x, 3),
-        "width": round(half_width * 2.0, 3),
-        "height": round(height, 3),
-        "front_x": round(front_x, 3),
-        "rear_x": round(rear_x, 3),
-        "half_width": round(half_width, 3),
-    }
-
-    # 存在独立挂车段（如 EV75 集疏运牵引车 + 半挂车）
-    if tractor_rear_x < tractor_front_x - 1.0 and rear_x < tractor_rear_x - 1.0:
-        trailer_len = _f(top, 23)
-        trailer_w = _f(top, 24)
-        trailer_front_x = (rear_x + trailer_len) if trailer_len > 1.0 else (tractor_rear_x + 0.5)
-        trailer_front_x = min(trailer_front_x, tractor_front_x - 1.5)
-        cfg["tractor"] = {
-            "front_x": round(tractor_front_x, 3),
-            "rear_x": round(tractor_rear_x, 3),
-            "half_width": round(tractor_hw, 3),
-            "height": round(tractor_h, 3),
-        }
-        cfg["trailer"] = {
-            "front_x": round(trailer_front_x, 3),
-            "rear_x": round(rear_x, 3),
-            "half_width": round((trailer_w * 0.5) if trailer_w > 0.5 else half_width, 3),
-            "height": 1.55,
-        }
-
-    return cfg
-
-
 def get_bag_index(db3_path: str) -> Dict[str, Any]:
     """只读索引 .db3 的全部话题、各话题起止时间与时间戳数组。"""
     abs_p = os.path.abspath(db3_path)
@@ -347,16 +193,6 @@ def get_bag_index(db3_path: str) -> Dict[str, Any]:
         i_max = max(m["end_rel_ms"] for m in images)
         image_range_ms = [round(i_min, 1), round(i_max, 1)]
 
-    vehicle_config = None
-    try:
-        _vc_con = sqlite3.connect(f"file:{abs_p}?mode=ro&immutable=1", uri=True)
-        try:
-            vehicle_config = _extract_vehicle_config(_vc_con)
-        finally:
-            _vc_con.close()
-    except Exception:
-        vehicle_config = None
-
     info = {
         "sig": sig,
         "db3_path": abs_p,
@@ -375,7 +211,6 @@ def get_bag_index(db3_path: str) -> Dict[str, Any]:
         "topic_ts": topic_ts,
         "topic_ids": topic_ids,
         "zstd_available": zstd is not None,
-        "vehicle_config": vehicle_config,
     }
 
     with _CACHE_LOCK:

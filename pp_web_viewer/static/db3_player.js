@@ -1090,7 +1090,7 @@
     return { x_m: 0, y_m: 0, z_m: 0, rel_yaw: 0 };
   }
 
-  function drawVehicle3DBox(ctx, project, pose, vcfg) {
+  function drawOriginAxes(ctx, project, pose) {
     const px = pose.x_m || 0, py = pose.y_m || 0;
     const cy = Math.cos(pose.rel_yaw || 0), sy = Math.sin(pose.rel_yaw || 0);
     const toWorld = (lx, ly, lz) => [px + lx * cy - ly * sy, py + lx * sy + ly * cy, lz];
@@ -1098,63 +1098,6 @@
       const pa = project(a[0], a[1], a[2]), pb = project(b[0], b[1], b[2]);
       if (pa && pb) { ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); }
     };
-
-    const drawBox = (fx, rx, hw, h, bottomColor, topColor) => {
-      const b0 = toWorld(rx, -hw, 0), b1 = toWorld(fx, -hw, 0), b2 = toWorld(fx, hw, 0), b3 = toWorld(rx, hw, 0);
-      const t0 = toWorld(rx, -hw, h), t1 = toWorld(fx, -hw, h), t2 = toWorld(fx, hw, h), t3 = toWorld(rx, hw, h);
-
-      ctx.strokeStyle = bottomColor;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      seg(b0, b1); seg(b1, b2); seg(b2, b3); seg(b3, b0);
-      ctx.stroke();
-
-      ctx.strokeStyle = topColor;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      seg(t0, t1); seg(t1, t2); seg(t2, t3); seg(t3, t0);
-      seg(b0, t0); seg(b1, t1); seg(b2, t2); seg(b3, t3);
-      ctx.stroke();
-      return { b1, b2, t1, t2 };
-    };
-
-    if (vcfg) {
-      // 有挂车段时分色绘制：天蓝色挂车板 + 琥珀黄色牵引车头；单车体直接画整车框
-      if (vcfg.trailer) {
-        drawBox(
-          vcfg.trailer.front_x,
-          vcfg.trailer.rear_x,
-          vcfg.trailer.half_width,
-          vcfg.trailer.height,
-          "#38bdf8",
-          "rgba(56, 189, 248, 0.55)"
-        );
-      }
-
-      const main = vcfg.tractor || vcfg;
-      const frontFace = drawBox(
-        main.front_x,
-        main.rear_x,
-        main.half_width,
-        main.height,
-        "#f59e0b",
-        "rgba(250, 204, 21, 0.72)"
-      );
-
-      // 车头前脸交叉线与前进方向箭头
-      ctx.strokeStyle = "#fb923c";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      seg(frontFace.b1, frontFace.t2);
-      seg(frontFace.b2, frontFace.t1);
-      const fx = main.front_x;
-      const headBase = toWorld(fx, 0, 0.4);
-      const tip = toWorld(fx + 2.2, 0, 0.4);
-      const wingL = toWorld(fx + 1.2, 0.75, 0.4);
-      const wingR = toWorld(fx + 1.2, -0.75, 0.4);
-      seg(headBase, tip); seg(tip, wingL); seg(tip, wingR);
-      ctx.stroke();
-    }
 
     // 随车原点 XYZ 坐标轴（红X前 绿Y左 蓝Z上）
     const o = toWorld(0, 0, 0.05);
@@ -1248,9 +1191,9 @@
       ctx.stroke();
     }
 
-    // 3. 仅在加载 .db3 后按包内实车参数绘制车体框（未加载时保持空白网格）
+    // 3. 加载 .db3 后绘制随车 XYZ 原点坐标轴（不画车体框）
     if (state.bagInfo) {
-      drawVehicle3DBox(ctx, project, curPose, state.bagInfo.vehicle_config || null);
+      drawOriginAxes(ctx, project, curPose);
     }
 
     // 4. 渲染实时点云（世界视角下按对应雷达帧时刻的位姿转到世界坐标系）
@@ -1320,9 +1263,7 @@
           ? `帧 #${c0.frameIdx + 1}/${c0.totalFrames} (${fmtBeijingFromEpochMs(c0.actualTsS * 1000)})`
           : "当前时段无点云");
       const modeTag = useWorld ? "世界视角(车动)" : "自车视角(车静)";
-      const vc = state.bagInfo && state.bagInfo.vehicle_config;
-      const vehTag = vc ? ` | 实车 ${vc.length}×${vc.width}×${vc.height}m` : "";
-      hud.textContent = `${modeTag}${vehTag} | 点云: ${state.latestClouds.length}路/${totalPts}点 | ${frameInfo} | 仰角 ${(pitch * 180 / Math.PI).toFixed(0)}°`;
+      hud.textContent = `${modeTag} | 点云: ${state.latestClouds.length}路/${totalPts}点 | ${frameInfo} | 仰角 ${(pitch * 180 / Math.PI).toFixed(0)}°`;
     }
   }
 
