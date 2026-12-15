@@ -388,7 +388,10 @@ def _clean_old_parse_outputs(abs_log_dir: str) -> None:
         if not has_raw_pp_log:
             continue
         for f in list(files):
-            if f.startswith("merged_uto_precise_parking"):
+            if f.startswith("merged_uto_precise_parking") or f in (
+                ".pp_all_hours_timeline.txt",
+                ".pp_all_hours_timeline.meta.json",
+            ):
                 try:
                     os.remove(os.path.join(root, f))
                 except OSError:
@@ -649,6 +652,182 @@ def _resolve_log_file(log_dir: str, log_path: str) -> Optional[str]:
             if fname in files:
                 return os.path.join(root, fname)
     return None
+
+
+_RE_HOURLY_PP_LOG = re.compile(
+    r"uto_precise_parking_(\d{8})[_-](\d{2})[:_-]?(\d{2})(?:[:_-]?(\d{2}))?.*\.log$",
+    re.IGNORECASE,
+)
+
+
+def _collect_hourly_pp_logs(log_dir: str, real_path: str) -> List[str]:
+    """收集当前日志目录下全部非空整点 uto_precise_parking_*.log（排除 merged_*），按时间顺序排列。"""
+    base_low = os.path.basename(real_path).lower()
+    if "uto_precise_parking" not in base_low:
+        return []
+
+    def _scan_dir(target_dir: str, recursive: bool) -> List[Tuple[Tuple[str, str, str, str, str], str]]:
+        found: List[Tuple[Tuple[str, str, str, str, str], str]] = []
+        seen_real = set()
+        walker = os.walk(target_dir) if recursive else [(target_dir, [], os.listdir(target_dir))]
+        for root, _, files in walker:
+            for fn in files:
+                low = fn.lower()
+                if fn.startswith(".") or low.startswith("merged_") or not low.endswith(".log"):
+                    continue
+                m = _RE_HOURLY_PP_LOG.search(fn)
+                if not m:
+                    continue
+                fp = os.path.join(root, fn)
+                rp = os.path.realpath(fp)
+                if rp in seen_real:
+                    continue
+                try:
+                    if not os.path.isfile(fp) or os.path.getsize(fp) == 0:
+                        continue
+                except OSError:
+                    continue
+                seen_real.add(rp)
+                key = (m.group(1), m.group(2), m.group(3), m.group(4) or "00", fn)
+                found.append((key, fp))
+        found.sort(key=lambda x: x[0])
+        return found
+
+    parent_dir = os.path.dirname(os.path.abspath(real_path))
+    items = _scan_dir(parent_dir, recursive=False) if os.path.isdir(parent_dir) else []
+
+    # 若同级目录只有 1 个整点文件，再检查本次 log_dir 内是否有拆开放置的其他整点文件
+    if len(items) < 2 and log_dir and os.path.isdir(log_dir):
+        all_items = _scan_dir(os.path.abspath(log_dir), recursive=True)
+        if 2 <= len(all_items) <= 24:
+            items = all_items
+
+    return [fp for _, fp in items]
+
+
+def _resolve_continuous_raw_log(log_dir: str, real_path: str, line_num: int) -> Tuple[str, int]:
+    """
+    若存在多个整点 uto_precise_parking_*.log（含无精停任务的整点），
+    按时间顺序拼接为连续时间线缓存 .pp_all_hours_timeline.txt，并将 line_num 精确重映射。
+    """
+    import json
+
+    hourly_files = _collect_hourly_pp_logs(log_dir, real_path)
+    if len(hourly_files) < 2:
+        return real_path, max(1, int(line_num or 1))
+
+    cache_dir = os.path.dirname(os.path.abspath(hourly_files[0]))
+    timeline_path = os.path.join(cache_dir, ".pp_all_hours_timeline.txt")
+    meta_path = os.path.join(cache_dir, ".pp_all_hours_timeline.meta.json")
+
+    sig = []
+    for fp in hourly_files:
+        st = os.stat(fp)
+        sig.append([os.path.realpath(fp), st.st_size, st.st_mtime_ns])
+
+    meta: Optional[Dict[str, Any]] = None
+    if os.path.isfile(timeline_path) and os.path.isfile(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as mf:
+                loaded = json.load(mf)
+            if loaded.get("sig") == sig:
+                meta = loaded
+        except Exception:
+            meta = None
+
+    if meta is None:
+        offsets: Dict[str, int] = {}
+        line_counts: Dict[str, int] = {}
+        first_lines: Dict[str, str] = {}
+        cur_lines = 0
+        tmp_path = timeline_path + f".tmp.{os.getpid()}"
+        try:
+            with open(tmp_path, "wb") as out:
+                for idx, fp in enumerate(hourly_files):
+                    rp = os.path.realpath(fp)
+                    if idx > 0:
+                        sep = f"========== [整点日志衔接] {os.path.basename(fp)} ==========\n".encode("utf-8")
+                        out.write(sep)
+                        cur_lines += 1
+                    offsets[rp] = cur_lines
+                    cnt = 0
+                    first_b = b""
+                    last_ended_nl = True
+                    with open(fp, "rb") as src:
+                        for raw_line in src:
+                            if cnt == 0:
+                                first_b = raw_line.strip()
+                            out.write(raw_line)
+                            cnt += 1
+                            last_ended_nl = raw_line.endswith(b"\n")
+                    if cnt > 0 and not last_ended_nl:
+                        out.write(b"\n")
+                    line_counts[rp] = cnt
+                    first_lines[rp] = first_b.decode("utf-8", errors="ignore")[:160]
+                    cur_lines += cnt
+            os.replace(tmp_path, timeline_path)
+            meta = {
+                "sig": sig,
+                "order": [os.path.realpath(fp) for fp in hourly_files],
+                "offsets": offsets,
+                "line_counts": line_counts,
+                "first_lines": first_lines,
+                "total_lines": cur_lines,
+            }
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta, mf, ensure_ascii=False)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            return real_path, max(1, int(line_num or 1))
+
+    target_line = max(1, int(line_num or 1))
+    rp_req = os.path.realpath(real_path)
+    offsets = meta["offsets"]
+    line_counts = meta["line_counts"]
+    order = meta["order"]
+
+    # 1) 直接命中某个整点原始文件 -> 精确偏移
+    if rp_req in offsets:
+        return timeline_path, offsets[rp_req] + target_line
+
+    # 2) 若任务绑定的是跨小时 merged_*.log -> 根据首行匹配其起始整点文件并逐段换算
+    try:
+        req_first = ""
+        req_target_text = ""
+        with open(real_path, "rb") as f:
+            for i, raw in enumerate(f, start=1):
+                if i == 1:
+                    req_first = raw.strip().decode("utf-8", errors="ignore")[:160]
+                if i == target_line:
+                    req_target_text = raw.strip().decode("utf-8", errors="ignore")
+                    break
+        start_idx = -1
+        if req_first:
+            for i, rp in enumerate(order):
+                if meta.get("first_lines", {}).get(rp) == req_first:
+                    start_idx = i
+                    break
+        if start_idx >= 0:
+            rem = target_line
+            for rp in order[start_idx:]:
+                cnt = int(line_counts.get(rp, 0))
+                if rem <= cnt:
+                    return timeline_path, int(offsets[rp]) + rem
+                rem -= cnt
+        if req_target_text:
+            target_b = req_target_text.encode("utf-8", errors="ignore")
+            with open(timeline_path, "rb") as tf:
+                for i, raw in enumerate(tf, start=1):
+                    if raw.strip() == target_b:
+                        return timeline_path, i
+    except Exception:
+        pass
+
+    return timeline_path, min(target_line, max(1, int(meta.get("total_lines", target_line))))
 
 
 _RE_REQ_LINE = re.compile(r"\[reqId,[^\]]*curr_date\]:\s*\[([^\]]+)\]")
@@ -1736,9 +1915,11 @@ def get_raw_log(
     if not real_path:
         raise HTTPException(status_code=404, detail=f"未找到原文日志: {log_path}")
 
+    real_path, mapped_line = _resolve_continuous_raw_log(log_dir, real_path, line_num)
+
     idx_info = _get_log_index(real_path)
     total = idx_info["total_lines"]
-    anchor = max(1, min(int(line_num or 1), max(1, total)))
+    anchor = max(1, min(int(mapped_line or 1), max(1, total)))
     half = max(50, count // 2)
     start_line = max(1, anchor - half)
     actual_start, total, lines = _read_log_range(real_path, start_line, count)

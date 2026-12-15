@@ -383,10 +383,11 @@ def _analyze_task_branch(
     log_path: str,
     task: Dict[str, Any],
     next_task_line: int,
+    anchor_hint: int = 0,
 ) -> Optional[str]:
     """分支 A：有精停任务次数，严格在本次任务行区间内全量提取 3 步核对指标。"""
     task_seq = task.get("task_seq")
-    hint_line = int(task.get("task_line_num") or 0)
+    hint_line = int(anchor_hint or task.get("task_line_num") or 0)
     begin_line = 0
     begin_seq = str(task_seq or "")
 
@@ -832,9 +833,14 @@ def build_log_summary_text(question: str, context: Dict[str, Any]) -> str:
             if q_sec < b_sec - 60 or q_sec > e_sec + 60:
                 time_outside_task = True
 
+    raw_log_ctx = context.get("raw_log") or {}
+    anchor_hint = 0
+    if raw_log_ctx.get("log_path") and os.path.realpath(str(raw_log_ctx.get("log_path"))) == os.path.realpath(log_path):
+        anchor_hint = int(raw_log_ctx.get("anchor_line") or 0)
+
     # 分支 A：有 CSV + 已选中任务 + 提问时间未超出任务范围 -> 尝试按任务 TIMES BEGIN 精准提取
     if has_csv and task and not time_outside_task:
-        summary = _analyze_task_branch(log_path, task, next_task_line)
+        summary = _analyze_task_branch(log_path, task, next_task_line, anchor_hint=anchor_hint)
         if summary:
             return summary
 
