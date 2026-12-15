@@ -371,6 +371,7 @@
             <button type="button" id="db3ViewChase">后跟视角</button>
             <button type="button" id="db3ViewReset">重置</button>
             <button type="button" id="db3BtnUpload" class="primary">上传 .db3</button>
+            <button type="button" id="db3BtnExportPcd" class="primary" title="将当前选中显示雷达的每一帧点云导出到 -db3 文件夹">导出雷达PCD</button>
             <input type="file" id="db3FileInput" accept=".db3" style="display:none" />
             <span class="db3-status" id="db3StatusText" title="未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）">未加载 .db3（请点击「上传 .db3」或通过「拉取JIRA单」下载）</span>
             <button type="button" id="db3BtnExpandCam" style="display:inline-block" title="展开摄像头同步画面">❮ 展开摄像头画面</button>
@@ -486,6 +487,48 @@
         setStatus(`上传失败: ${err.message}`);
       }
     };
+
+    const exportBtn = document.getElementById("db3BtnExportPcd");
+    if (exportBtn) {
+      exportBtn.onclick = async () => {
+        if (!state.db3Path || !state.bagInfo) {
+          setStatus("请先加载 .db3 文件后再导出雷达 PCD");
+          return;
+        }
+        const selected = Array.from(state.selectedLidars);
+        if (!selected.length) {
+          setStatus("请先点亮选中至少 1 路雷达后再导出 PCD");
+          return;
+        }
+        const nameMap = {};
+        selected.forEach((t) => { nameMap[t] = shortTopic(t); });
+
+        exportBtn.disabled = true;
+        const oldText = exportBtn.textContent;
+        exportBtn.textContent = "导出中...";
+        setStatus(`正在导出 ${selected.length} 路选中雷达的每一帧 PCD 至 -db3 ...`);
+        try {
+          const qs = new URLSearchParams({
+            db3_path: state.db3Path,
+            topics: selected.join(","),
+            names: JSON.stringify(nameMap),
+          });
+          const res = await fetch(`/api/db3/export_pcds?${qs.toString()}`, { method: "POST" });
+          const data = await res.json();
+          if (!res.ok) throw new Error((data && data.detail) || res.statusText);
+          setStatus(`已保存 ${data.saved} 帧雷达 PCD（跳过已存在 ${data.skipped} 帧）至 -db3`);
+          // 若当前已选中任务，自动刷新「2. 3D 点云对比」侧边栏收缩夹列表
+          if (typeof window.reloadCurrentPcds === "function") {
+            window.reloadCurrentPcds();
+          }
+        } catch (err) {
+          setStatus(`导出雷达 PCD 失败: ${err.message}`);
+        } finally {
+          exportBtn.disabled = false;
+          exportBtn.textContent = oldText;
+        }
+      };
+    }
 
     document.getElementById("db3BtnPlay").onclick = togglePlay;
     document.getElementById("db3BtnPrev").onclick = () => seekToMs(state.curRelMs - 200);

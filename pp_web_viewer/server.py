@@ -1693,6 +1693,95 @@ def get_task_curve(
         raise HTTPException(status_code=500, detail=f"曲线解析异常 ({type(e).__name__}): {e} | {' '.join(tb)}")
 
 
+_RE_DB3_EXPORT_PCD = re.compile(
+    r"^(.+)_(\d{8})_(\d{6})_(\d{3})\.pcd$",
+    re.IGNORECASE,
+)
+
+
+def _parse_flexible_task_dt(ts_str: str, is_end: bool = False) -> Optional[datetime]:
+    s = (ts_str or "").strip()
+    if not s:
+        return None
+    m = re.search(
+        r"(\d{4})-(\d{2})-(\d{2})[-\sT](\d{1,2}):(\d{2}):(\d{2})(?:[.:](\d{1,6}))?",
+        s,
+    )
+    if not m:
+        return None
+    y, mo, d, hh, mi, ss = (int(m.group(i)) for i in range(1, 7))
+    frac = m.group(7)
+    if frac is not None:
+        us = int(frac.ljust(6, "0")[:6])
+    else:
+        us = 999999 if is_end else 0
+    try:
+        return datetime(y, mo, d, hh, mi, ss, us)
+    except ValueError:
+        return None
+
+
+def _find_db3_exported_pcds_for_task(
+    abs_log_dir: str,
+    task_begin_time: str,
+    task_end_time: str,
+) -> List[Dict[str, Any]]:
+    """扫描当前单号 -db3 目录内导出的雷达帧 PCD，按任务起止时间范围筛选（仅返回元数据，不预加载点云）。"""
+    db3_dir = ""
+    for name in ("-db3", ".db3"):
+        cand = os.path.join(abs_log_dir, name)
+        if os.path.isdir(cand):
+            db3_dir = cand
+            break
+    if not db3_dir:
+        return []
+
+    begin_dt = _parse_flexible_task_dt(task_begin_time, is_end=False)
+    end_dt = _parse_flexible_task_dt(task_end_time, is_end=True)
+    if begin_dt is not None and end_dt is None:
+        end_dt = begin_dt + timedelta(seconds=120)
+
+    matched: List[Tuple[datetime, str, Dict[str, Any]]] = []
+    for fn in os.listdir(db3_dir):
+        if not fn.lower().endswith(".pcd"):
+            continue
+        m = _RE_DB3_EXPORT_PCD.match(fn)
+        if not m:
+            continue
+        radar_name, ymd, hms, ms_s = m.groups()
+        try:
+            frame_dt = datetime(
+                int(ymd[0:4]), int(ymd[4:6]), int(ymd[6:8]),
+                int(hms[0:2]), int(hms[2:4]), int(hms[4:6]),
+                int(ms_s) * 1000,
+            )
+        except ValueError:
+            continue
+
+        if begin_dt is not None and frame_dt < begin_dt:
+            continue
+        if end_dt is not None and frame_dt > end_dt:
+            continue
+
+        fpath = os.path.abspath(os.path.join(db3_dir, fn))
+        if not os.path.isfile(fpath):
+            continue
+
+        matched.append((
+            frame_dt,
+            radar_name,
+            {
+                "radar_name": radar_name,
+                "time_str": f"{hms[0:2]}:{hms[2:4]}:{hms[4:6]}.{ms_s}",
+                "filename": fn,
+                "path": fpath,
+            },
+        ))
+
+    matched.sort(key=lambda x: (x[0], x[1]))
+    return [item for _, _, item in matched]
+
+
 @app.get("/api/pcds")
 def get_task_pcds(
     log_dir: str = Query(...),
@@ -1767,10 +1856,17 @@ def get_task_pcds(
             task_end_time=task_end_time,
         )
 
+        db3_pcds = _find_db3_exported_pcds_for_task(
+            abs_log_dir,
+            task_begin_time,
+            task_end_time,
+        )
+
         return {
             "pcd_dirs": pcd_dirs,
             "layers": loaded_layers,
             "all_pcd_files": all_pcds,
+            "db3_pcds": db3_pcds,
             "compensation": compensation,
         }
     except Exception as e:

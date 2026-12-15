@@ -104,6 +104,28 @@ def _classify_radar_points(
     flags = np.zeros(n, dtype=np.uint8)
     rule_desc = ""
 
+    def _classify_curvature_default(arr_f: np.ndarray) -> Tuple[Optional[np.ndarray], str]:
+        mask_1 = np.isclose(arr_f, 1.0, atol=1e-3, rtol=0.0)
+        mask_2 = np.isclose(arr_f, 2.0, atol=1e-3, rtol=0.0)
+        mask_3 = np.isclose(arr_f, 3.0, atol=1e-3, rtol=0.0)
+        mask_4 = np.isclose(arr_f, 4.0, atol=1e-3, rtol=0.0)
+        has_12 = bool(np.any(mask_1) or np.any(mask_2))
+        has_34 = bool(np.any(mask_3) or np.any(mask_4))
+        if not has_12 and not has_34:
+            return None, ""
+        res = np.zeros(n, dtype=np.uint8)
+        if has_12 and has_34:
+            res[mask_1 | mask_3] = 1
+            res[mask_2 | mask_4] = 2
+            return res, "curvature字段 (1/3=前/fr蓝, 2/4=后/fl红)"
+        if has_34:
+            res[mask_3] = 1
+            res[mask_4] = 2
+            return res, "curvature字段 (3=fr蓝, 4=fl红)"
+        res[mask_1] = 1
+        res[mask_2] = 2
+        return res, "curvature字段 (1=前雷达, 2=后雷达)"
+
     def classify_by_field(col_key: str, f_str: str, r_str: str) -> Tuple[np.ndarray, str]:
         arr = extra_cols[col_key]
         if col_key.lower() in ("rgb", "rgba"):
@@ -115,8 +137,11 @@ def _classify_radar_points(
         f_vals = _parse_num_list(f_str)
         r_vals = _parse_num_list(r_str)
 
-        # 若为 curvature 字段且未手动填写映射值，直接默认 1=前, 2=后
+        # 若为 curvature 字段且未手动填写映射值，自动匹配 1/2 或 3/4 映射规则
         if not f_vals and not r_vals and col_key.lower() == "curvature":
+            c_flags, c_desc = _classify_curvature_default(arr_f)
+            if c_flags is not None:
+                return c_flags, c_desc
             f_vals, r_vals = [1.0], [2.0]
 
         if f_vals or r_vals:
@@ -165,18 +190,14 @@ def _classify_radar_points(
         flags = np.where(xyz[:, axis_idx] >= split_val, 1, 2).astype(np.uint8)
         rule_desc = f"坐标轴 {split_axis.upper()} >= {split_val:g} 为前雷达"
 
-    # 3. 自动识别模式：最高优先级检查 curvature=1(前) / 2(后)
+    # 3. 自动识别模式：最高优先级检查 curvature=1/2 或 3(fr蓝)/4(fl红)
     else:
         if "curvature" in cols_lower:
             ck = cols_lower["curvature"]
             arr_f = extra_cols[ck].astype(np.float64, copy=False)
-            mask_1 = np.isclose(arr_f, 1.0, atol=1e-3, rtol=0.0)
-            mask_2 = np.isclose(arr_f, 2.0, atol=1e-3, rtol=0.0)
-            if np.any(mask_1) or np.any(mask_2):
-                flags = np.zeros(n, dtype=np.uint8)
-                flags[mask_1] = 1
-                flags[mask_2] = 2
-                rule_desc = "curvature字段 (1=前雷达, 2=后雷达)"
+            c_flags, c_desc = _classify_curvature_default(arr_f)
+            if c_flags is not None:
+                flags, rule_desc = c_flags, c_desc
 
         if not rule_desc:
             if re.search(r"(?i)(?:^|[_-])(front|fwd|fl|fr)(?:[_.-]|$)", filename):
@@ -478,7 +499,8 @@ def find_pcd_files_for_task(
     for root in search_roots:
         if not root or not os.path.isdir(root):
             continue
-        for cur_root, _, files in os.walk(root):
+        for cur_root, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in ("-db3", ".db3")]
             valid_pcds = sorted(
                 f for f in files
                 if f.lower().endswith(".pcd") and "sync" not in f.lower()

@@ -615,3 +615,130 @@ def decode_odom_series(db3_path: str, topic: str, step_ms: int = 200) -> List[Di
                 series[i]["vx"] = round(vx_est, 3)
 
     return series
+
+
+def _safe_lidar_display_name(topic: str, display_names: Optional[Dict[str, str]] = None) -> str:
+    raw = ""
+    if display_names and topic in display_names:
+        raw = str(display_names[topic] or "").strip()
+    if not raw:
+        parts = [p for p in (topic or "").split("/") if p]
+        lidar_segs = [p for p in parts if "lidar" in p.lower()]
+        raw = lidar_segs[-1] if lidar_segs else (parts[-1] if parts else "lidar")
+    cleaned = re.sub(r"[^A-Za-z0-9_.\-]+", "_", raw).strip("_")
+    return cleaned or "lidar"
+
+
+def export_lidar_frames_to_pcd(
+    db3_path: str,
+    topics: List[str],
+    out_dir: str,
+    display_names: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """将指定雷达话题的每一帧有效点云导出为标准二进制 PCD，直接存放在 -db3 目录中。"""
+    import re as _re
+    from datetime import datetime, timedelta, timezone
+
+    abs_p = os.path.abspath(db3_path)
+    os.makedirs(out_dir, exist_ok=True)
+    tz_bj = timezone(timedelta(hours=8))
+
+    saved_count = 0
+    skipped_count = 0
+    empty_count = 0
+    per_topic: List[Dict[str, Any]] = []
+
+    con = sqlite3.connect(f"file:{abs_p}?mode=ro&immutable=1", uri=True)
+    try:
+        for topic in topics:
+            raw_name = ""
+            if display_names and topic in display_names:
+                raw_name = str(display_names[topic] or "").strip()
+            if not raw_name:
+                parts = [p for p in (topic or "").split("/") if p]
+                lidar_segs = [p for p in parts if "lidar" in p.lower()]
+                raw_name = lidar_segs[-1] if lidar_segs else (parts[-1] if parts else "lidar")
+            safe_name = _re.sub(r"[^A-Za-z0-9_.\-]+", "_", raw_name).strip("_") or "lidar"
+
+            rows = con.execute(
+                """
+                SELECT m.timestamp, m.data
+                FROM messages m
+                JOIN topics t ON m.topic_id = t.id
+                WHERE t.name = ?
+                ORDER BY m.timestamp ASC
+                """,
+                (topic,),
+            ).fetchall()
+
+            t_saved = 0
+            t_skipped = 0
+            for ts_ns, blob in rows:
+                ts_i = int(ts_ns)
+                dt = datetime.fromtimestamp(ts_i / 1e9, tz=tz_bj)
+                ms = (ts_i // 1_000_000) % 1000
+                fname = f"{safe_name}_{dt.strftime('%Y%m%d_%H%M%S')}_{ms:03d}.pcd"
+                fpath = os.path.join(out_dir, fname)
+
+                if os.path.isfile(fpath) and os.path.getsize(fpath) > 0:
+                    skipped_count += 1
+                    t_skipped += 1
+                    continue
+
+                parsed = _decode_single_lidar_blob(bytes(blob), max_pts=200000)
+                if not parsed:
+                    empty_count += 1
+                    continue
+                nv, pts_bytes, _ = parsed
+                if nv <= 0:
+                    empty_count += 1
+                    continue
+
+                header = (
+                    "# .PCD v0.7 - Point Cloud Data file format\n"
+                    "VERSION 0.7\n"
+                    "FIELDS x y z intensity\n"
+                    "SIZE 4 4 4 4\n"
+                    "TYPE F F F F\n"
+                    "COUNT 1 1 1 1\n"
+                    f"WIDTH {nv}\n"
+                    "HEIGHT 1\n"
+                    "VIEWPOINT 0 0 0 1 0 0 0\n"
+                    f"POINTS {nv}\n"
+                    "DATA binary\n"
+                ).encode("ascii")
+
+                tmp_path = fpath + f".tmp.{os.getpid()}"
+                try:
+                    with open(tmp_path, "wb") as fp:
+                        fp.write(header)
+                        fp.write(pts_bytes)
+                    os.replace(tmp_path, fpath)
+                except Exception:
+                    if os.path.exists(tmp_path):
+                        try:
+                            os.remove(tmp_path)
+                        except OSError:
+                            pass
+                    raise
+
+                saved_count += 1
+                t_saved += 1
+
+            per_topic.append({
+                "topic": topic,
+                "radar_name": safe_name,
+                "total_frames": len(rows),
+                "saved": t_saved,
+                "skipped": t_skipped,
+            })
+    finally:
+        con.close()
+
+    return {
+        "out_dir": os.path.abspath(out_dir),
+        "saved": saved_count,
+        "skipped": skipped_count,
+        "empty": empty_count,
+        "topics": per_topic,
+    }

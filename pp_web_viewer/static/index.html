@@ -158,6 +158,21 @@
     .dir-name:hover { color: #2563eb; }
     .dir-path-sub { color: #64748b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .modal-foot { padding: 10px 12px; background: #f8fafc; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
+    .db3-pcd-folder { margin-top: 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; overflow: hidden;
+    }
+    .db3-pcd-folder-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; background: #f1f5f9; cursor: pointer; user-select: none; font-size: 12px; font-weight: 600; color: #1e293b;
+    }
+    .db3-pcd-folder-head:hover { background: #e2e8f0; }
+    .db3-pcd-folder-list { max-height: 300px; overflow-y: auto; padding: 4px 6px; border-top: 1px solid #e2e8f0; background: #ffffff;
+    }
+    .db3-pcd-item { display: flex; align-items: center; gap: 5px; padding: 3px 2px; border-bottom: 1px dashed #f1f5f9; font-size: 11.5px; color: #334155; cursor: pointer;
+    }
+    .db3-pcd-item:last-child { border-bottom: none; }
+    .db3-pcd-item:hover { background: #f8fafc; }
+    .db3-pcd-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500;
+    }
+    .db3-pcd-item-time { flex-shrink: 0; font-family: monospace; font-size: 11px; color: #64748b;
+    }
   </style>
   <link rel="stylesheet" href="/static/ai_drawer.css" />
   <link rel="stylesheet" href="/static/jira_modal.css" />
@@ -1404,12 +1419,12 @@
     return new THREE.Points(geom, mat);
   }
 
-  function addPcdLayerToScene(layer) {
+  function addPcdLayerToScene(layer, forcedRadarFlag = 0) {
     if (!layer.xyz_b64) return null;
     const xyzBytes = b64ToUint8(layer.xyz_b64);
     const floats = new Float32Array(xyzBytes.buffer);
     const nPts = Math.floor(floats.length / 3);
-    const radarFlags = layer.radar_b64 ? b64ToUint8(layer.radar_b64) : new Uint8Array(nPts);
+    const radarFlags = forcedRadarFlag ? null : (layer.radar_b64 ? b64ToUint8(layer.radar_b64) : new Uint8Array(nPts));
 
     const frontCoords = [];
     const rearCoords = [];
@@ -1417,13 +1432,15 @@
 
     for (let i = 0; i < nPts; i++) {
       const x = floats[i * 3], y = floats[i * 3 + 1], z = floats[i * 3 + 2];
-      const f = radarFlags[i] || 0;
+      const f = forcedRadarFlag || (radarFlags ? (radarFlags[i] || 0) : 0);
       if (f === 1) frontCoords.push(x, y, z);
       else if (f === 2) rearCoords.push(x, y, z);
       else otherCoords.push(x, y, z);
     }
 
-    const roleColor = ROLE_COLORS[layer.role] || "#38bdf8";
+    const roleColor = forcedRadarFlag === 1
+      ? COLOR_FRONT_RADAR
+      : (forcedRadarFlag === 2 ? COLOR_REAR_RADAR : (ROLE_COLORS[layer.role] || "#38bdf8"));
     const group = new THREE.Group();
     const frontPts = buildPointsMesh(frontCoords, COLOR_FRONT_RADAR);
     const rearPts  = buildPointsMesh(rearCoords, COLOR_REAR_RADAR);
@@ -1435,9 +1452,15 @@
     pcdGroup.add(group);
 
     const obj = { layer, group, frontPts, rearPts, otherPts, roleColor, checked: true };
+    if (forcedRadarFlag) obj.db3RadarFlag = forcedRadarFlag;
     pcdObjects.push(obj);
     return obj;
   }
+
+  let db3ExportedPcds = [];
+  let db3PcdFolderOpen = false;
+  let db3PcdObjMap = new Map();
+  let db3PcdLoadingSet = new Set();
 
   function clearPcdScene() {
     if (pcdGroup) {
@@ -1449,6 +1472,8 @@
       }
     }
     pcdObjects = [];
+    db3PcdObjMap.clear();
+    db3PcdLoadingSet.clear();
     clearPcdMeasurement();
   }
 
@@ -1651,33 +1676,200 @@
     if (prev && fieldMap.has(prev)) sel.value = prev;
   }
 
-  function renderPcdInfoPanel(pcdDirs) {
-    lastPcdDirs = pcdDirs || lastPcdDirs;
-    const countEl = document.getElementById("pcdLayerCount");
-    if (countEl) countEl.textContent = `已加载图层 (${pcdObjects.length})`;
-    const info = document.getElementById("pcdInfo");
-    if (!info) return;
-    if (!pcdObjects.length) {
-      info.innerHTML = `<p style="color:#dc2626">未自动匹配到该次数的 PCD 文件。</p>
-        <p style="margin-top:6px;color:#64748b">已扫描含 PCD 的目录: ${lastPcdDirs.length ? lastPcdDirs.join("<br/>") : "整个日志包内未发现任何 .pcd 文件"}</p>
-        <p style="margin-top:6px;color:#64748b">可在上方下拉框手动选择 PCD 叠加查看。</p>`;
+  function classifyDb3RadarPos(radarName) {
+    const tokens = String(radarName || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    if (tokens.includes("fr")) return "fr";
+    if (tokens.includes("fl")) return "fl";
+    if (tokens.some(t => ["fc", "fcf", "ff", "front", "f"].includes(t))) return "front";
+    if (tokens.some(t => ["bl", "br", "bc", "bcb", "bb", "rear", "back", "b"].includes(t))) return "rear";
+    return "front";
+  }
+
+  function getDb3RadarFlag(radarName) {
+    const pos = classifyDb3RadarPos(radarName);
+    if (pos === "rear") return 2;               // 后雷达（bl/br/bc/bcb/bb）-> 红色
+    if (pos === "fr" || pos === "front") return 1; // 前右（fr）/ 前中 -> 蓝色
+    if (pos === "fl") {
+      // 1) 优先看当前已勾选帧的组合：仅勾选 fr+fl 时，fr 蓝、fl 红；勾选 fl+后雷达时，fl 蓝、后雷达红
+      let checkedHasFR = false;
+      let checkedHasRear = false;
+      for (const it of db3ExportedPcds) {
+        const o = db3PcdObjMap.get(it.path);
+        if (o && o.checked) {
+          const p = classifyDb3RadarPos(it.radar_name);
+          if (p === "fr") checkedHasFR = true;
+          if (p === "rear") checkedHasRear = true;
+        }
+      }
+      if (checkedHasFR && !checkedHasRear) return 2;
+      if (checkedHasRear && !checkedHasFR) return 1;
+
+      // 2) 未同时勾选时按当前列表内存在的雷达组合判定：存在 fr 且无后雷达 -> fr 蓝、fl 红；其余 -> fl 蓝
+      const allPos = new Set(db3ExportedPcds.map(it => classifyDb3RadarPos(it.radar_name)));
+      if (allPos.has("fr") && !allPos.has("rear")) return 2;
+      return 1;
+    }
+    return 1;
+  }
+
+  function syncDb3FrameRadarColors() {
+    for (const item of db3ExportedPcds) {
+      const obj = db3PcdObjMap.get(item.path);
+      if (!obj) continue;
+      const wantFlag = getDb3RadarFlag(item.radar_name);
+      if (obj.db3RadarFlag === wantFlag) continue;
+      const mesh = obj.frontPts || obj.rearPts || obj.otherPts;
+      if (!mesh) continue;
+      obj.frontPts = (wantFlag === 1) ? mesh : null;
+      obj.rearPts  = (wantFlag === 2) ? mesh : null;
+      obj.otherPts = null;
+      obj.db3RadarFlag = wantFlag;
+      obj.roleColor = (wantFlag === 1) ? COLOR_FRONT_RADAR : COLOR_REAR_RADAR;
+      if (mesh.material && mesh.material.color) {
+        mesh.material.color.set(obj.roleColor);
+      }
+    }
+  }
+
+  function renderDb3PcdFolderHtml() {
+    const total = db3ExportedPcds.length;
+    if (!total) return "";
+    let checkedCnt = 0;
+    for (const item of db3ExportedPcds) {
+      const o = db3PcdObjMap.get(item.path);
+      if (o && o.checked) checkedCnt++;
+    }
+    const arrow = db3PcdFolderOpen ? "▼" : "▶";
+    const badge = checkedCnt > 0 ? ` <span style="color:#2563eb;font-weight:500">(已选 ${checkedCnt})</span>` : "";
+    const clearBtn = checkedCnt > 0
+      ? `<button type="button" class="btn btn-sm btn-outline" style="padding:1px 6px;font-size:11px" onclick="event.stopPropagation(); clearCheckedDb3PcdFrames()">清空勾选</button>`
+      : "";
+
+    let listHtml = "";
+    if (db3PcdFolderOpen) {
+      listHtml = `<div class="db3-pcd-folder-list">` + db3ExportedPcds.map((item, i) => {
+        const obj = db3PcdObjMap.get(item.path);
+        const isChecked = !!(obj && obj.checked);
+        const isLoading = db3PcdLoadingSet.has(item.path);
+        const dotColor = getDb3RadarFlag(item.radar_name) === 2 ? "#ef4444" : "#3b82f6";
+        return `
+          <label class="db3-pcd-item" title="${escapeHtml(item.filename)}">
+            <input type="checkbox" ${isChecked ? "checked" : ""} ${isLoading ? "disabled" : ""} onchange="toggleDb3PcdFrame(${i}, this.checked)" />
+            <span class="color-dot" style="background:${dotColor};flex-shrink:0"></span>
+            <span class="db3-pcd-item-name">${escapeHtml(item.radar_name)}</span>
+            <span class="db3-pcd-item-time">${isLoading ? "加载中..." : escapeHtml(item.time_str)}</span>
+          </label>
+        `;
+      }).join("") + `</div>`;
+    }
+
+    return `
+      <div class="db3-pcd-folder">
+        <div class="db3-pcd-folder-head" onclick="toggleDb3PcdFolder()">
+          <span>${arrow} .db3 雷达帧 (${total})${badge}</span>
+          ${clearBtn}
+        </div>
+        ${listHtml}
+      </div>
+    `;
+  }
+
+  function toggleDb3PcdFolder() {
+    db3PcdFolderOpen = !db3PcdFolderOpen;
+    renderPcdInfoPanel(lastPcdDirs);
+  }
+
+  function clearCheckedDb3PcdFrames() {
+    for (const o of db3PcdObjMap.values()) {
+      o.checked = false;
+    }
+    syncDb3FrameRadarColors();
+    applyPcdDisplayState();
+    renderPcdInfoPanel(lastPcdDirs);
+  }
+
+  async function toggleDb3PcdFrame(idx, checked) {
+    const item = db3ExportedPcds[idx];
+    if (!item) return;
+
+    const existing = db3PcdObjMap.get(item.path);
+    if (existing) {
+      existing.checked = !!checked;
+      syncDb3FrameRadarColors();
+      applyPcdDisplayState();
+      renderPcdInfoPanel(lastPcdDirs);
       return;
     }
-    info.innerHTML = pcdObjects.map((o, idx) => {
-      const l = o.layer;
-      return `
-        <div class="layer-card">
-          <label style="cursor:pointer;font-weight:600;display:block;margin-bottom:4px">
-            <input type="checkbox" id="pcd-cb-${idx}" ${o.checked ? "checked" : ""} onchange="toggleLayer(${idx}, this.checked)" />
-            <span class="color-dot" style="background:${o.roleColor}"></span>[${escapeHtml(l.role)}]
-            ${l.role === "after_disable" && afterDisableCompEnabled
-              ? `<span class="badge badge-ok">已补偿 x=${getActiveCompValues().xCm.toFixed(3)}cm, yaw=${getActiveCompValues().yawDeg.toFixed(3)}°</span>`
-              : ""}
-          </label>
-          <div style="word-break:break-all;color:#334155;font-size:11.5px">${escapeHtml(l.filename)}</div>
-        </div>
-      `;
-    }).join("");
+
+    if (!checked || db3PcdLoadingSet.has(item.path)) return;
+    db3PcdLoadingSet.add(item.path);
+    renderPcdInfoPanel(lastPcdDirs);
+    try {
+      const hadAnyLayer = pcdObjects.length > 0;
+      const params = new URLSearchParams({ path: item.path, ...getRadarQueryParams() });
+      const layer = await safeFetchJson("/api/pcd_single?" + params);
+      const radarFlag = getDb3RadarFlag(item.radar_name);
+      const obj = addPcdLayerToScene(layer, radarFlag);
+      if (obj) {
+        obj.isDb3Frame = true;
+        obj.checked = true;
+        db3PcdObjMap.set(item.path, obj);
+      }
+      syncDb3FrameRadarColors();
+      populateAvailablePcdFields();
+      applyPcdDisplayState();
+      if (!hadAnyLayer) setCameraView("top");
+    } catch (e) {
+      alert("加载 .db3 雷达帧 PCD 失败: " + (e.message || String(e)));
+    } finally {
+      db3PcdLoadingSet.delete(item.path);
+      renderPcdInfoPanel(lastPcdDirs);
+    }
+  }
+
+  function renderPcdInfoPanel(pcdDirs) {
+    lastPcdDirs = pcdDirs || lastPcdDirs;
+    const normalEntries = pcdObjects
+      .map((o, idx) => ({ o, idx }))
+      .filter(x => !x.o.isDb3Frame);
+
+    const countEl = document.getElementById("pcdLayerCount");
+    if (countEl) countEl.textContent = `已加载图层 (${normalEntries.length})`;
+    const info = document.getElementById("pcdInfo");
+    if (!info) return;
+
+    // 记录重绘前的滚动位置，防止勾选 .db3 雷达帧时列表跳回顶部第 1 帧
+    const prevInfoScroll = info.scrollTop;
+    const prevListEl = info.querySelector(".db3-pcd-folder-list");
+    const prevListScroll = prevListEl ? prevListEl.scrollTop : 0;
+
+    const db3Html = renderDb3PcdFolderHtml();
+    if (!normalEntries.length) {
+      info.innerHTML = `<p style="color:#dc2626">未自动匹配到该次数的 PCD 文件。</p>
+        <p style="margin-top:6px;color:#64748b">已扫描含 PCD 的目录: ${lastPcdDirs.length ? lastPcdDirs.join("<br/>") : "整个日志包内未发现任何 .pcd 文件"}</p>
+        <p style="margin-top:6px;color:#64748b">可在上方下拉框手动选择 PCD 叠加查看。</p>${db3Html}`;
+    } else {
+      const normalHtml = normalEntries.map(({ o, idx }) => {
+        const l = o.layer;
+        return `
+          <div class="layer-card">
+            <label style="cursor:pointer;font-weight:600;display:block;margin-bottom:4px">
+              <input type="checkbox" id="pcd-cb-${idx}" ${o.checked ? "checked" : ""} onchange="toggleLayer(${idx}, this.checked)" />
+              <span class="color-dot" style="background:${o.roleColor}"></span>[${escapeHtml(l.role)}]
+              ${l.role === "after_disable" && afterDisableCompEnabled
+                ? `<span class="badge badge-ok">已补偿 x=${getActiveCompValues().xCm.toFixed(3)}cm, yaw=${getActiveCompValues().yawDeg.toFixed(3)}°</span>`
+                : ""}
+            </label>
+            <div style="word-break:break-all;color:#334155;font-size:11.5px">${escapeHtml(l.filename)}</div>
+          </div>
+        `;
+      }).join("");
+      info.innerHTML = normalHtml + db3Html;
+    }
+
+    info.scrollTop = prevInfoScroll;
+    const newListEl = info.querySelector(".db3-pcd-folder-list");
+    if (newListEl) newListEl.scrollTop = prevListScroll;
   }
 
   function updatePointSize(val) {
@@ -2033,8 +2225,10 @@
     try {
       initThree();
       clearPcdScene();
+      db3ExportedPcds = [];
       if (!keepCamera) {
         afterDisableCompEnabled = false;
+        db3PcdFolderOpen = false;
       }
       updateCompUiState();
       document.getElementById("pcdInfo").innerHTML = "正在检索并解析 PCD...";
@@ -2086,6 +2280,7 @@
         opt.textContent = p.split("/").slice(-2).join("/");
         sel.appendChild(opt);
       });
+      db3ExportedPcds = Array.isArray(data.db3_pcds) ? data.db3_pcds : [];
       data.layers.forEach(layer => { if (!layer.error) addPcdLayerToScene(layer); });
       populateAvailablePcdFields();
       applyPcdDisplayState();
@@ -2420,8 +2615,8 @@
     }
   }
 </script>
-<script src="/static/ai_drawer.js?v=20261214"></script>
-<script src="/static/jira_modal.js?v=20261214"></script>
-<script src="/static/db3_player.js?v=20261214"></script>
+<script src="/static/ai_drawer.js?v=20261215"></script>
+<script src="/static/jira_modal.js?v=20261215"></script>
+<script src="/static/db3_player.js?v=20261215"></script>
 </body>
 </html>

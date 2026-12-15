@@ -13,6 +13,7 @@ from .decoder import (
     decode_lidars_binary,
     decode_odom_series,
     get_bag_index,
+    export_lidar_frames_to_pcd,
 )
 
 APP_ROOT = Path(__file__).resolve().parent.parent
@@ -364,3 +365,39 @@ def db3_odom(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"topic": topic, "count": len(series), "series": series}
+
+
+@router.post("/export_pcds")
+def db3_export_pcds(
+    db3_path: str = Query(...),
+    topics: str = Query(...),
+    names: str = Query(""),
+):
+    """将当前选中的雷达话题每一帧导出为 .pcd，直接存放在 .db3 所在的 -db3 文件夹中。"""
+    import json
+
+    abs_p = _validate_db3_path(db3_path)
+    topic_list = [t.strip() for t in topics.split(",") if t.strip()]
+    if not topic_list:
+        raise HTTPException(status_code=400, detail="请至少先选中 1 路雷达再保存 PCD")
+
+    display_names: Dict[str, str] = {}
+    if names.strip():
+        try:
+            loaded = json.loads(names)
+            if isinstance(loaded, dict):
+                display_names = {str(k): str(v) for k, v in loaded.items()}
+        except Exception:
+            display_names = {}
+
+    out_dir = os.path.dirname(abs_p)
+    try:
+        result = export_lidar_frames_to_pcd(
+            abs_p,
+            topic_list,
+            out_dir,
+            display_names=display_names,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"导出雷达 PCD 失败: {e}")
+    return result
