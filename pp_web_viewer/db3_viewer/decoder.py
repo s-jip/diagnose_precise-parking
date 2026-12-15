@@ -617,18 +617,6 @@ def decode_odom_series(db3_path: str, topic: str, step_ms: int = 200) -> List[Di
     return series
 
 
-def _safe_lidar_display_name(topic: str, display_names: Optional[Dict[str, str]] = None) -> str:
-    raw = ""
-    if display_names and topic in display_names:
-        raw = str(display_names[topic] or "").strip()
-    if not raw:
-        parts = [p for p in (topic or "").split("/") if p]
-        lidar_segs = [p for p in parts if "lidar" in p.lower()]
-        raw = lidar_segs[-1] if lidar_segs else (parts[-1] if parts else "lidar")
-    cleaned = re.sub(r"[^A-Za-z0-9_.\-]+", "_", raw).strip("_")
-    return cleaned or "lidar"
-
-
 def export_lidar_frames_to_pcd(
     db3_path: str,
     topics: List[str],
