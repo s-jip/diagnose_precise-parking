@@ -254,6 +254,28 @@ def finalize_workspace_dir(
     # Python 3.8 下 shutil.move 必须传 str
     shutil.move(str(staging_dir), str(target_dir))
 
+    # 若此前单独下载 .db3 时曾暂存在 workspace/<JIRA单号>/-db3，自动合并到本次正式归档目录
+    if norm_jid:
+        standalone_dir = WORKSPACE_DIR / norm_jid
+        standalone_db3 = standalone_dir / "-db3"
+        if standalone_db3.is_dir() and standalone_dir.resolve() != target_dir.resolve():
+            dest_db3 = target_dir / "-db3"
+            dest_db3.mkdir(parents=True, exist_ok=True)
+            for item in list(standalone_db3.iterdir()):
+                dst_item = dest_db3 / item.name
+                if not dst_item.exists():
+                    try:
+                        shutil.move(str(item), str(dst_item))
+                    except OSError:
+                        pass
+            try:
+                if not any(standalone_db3.iterdir()):
+                    standalone_db3.rmdir()
+                if standalone_dir.is_dir() and not any(standalone_dir.iterdir()):
+                    standalone_dir.rmdir()
+            except OSError:
+                pass
+
     return {
         "log_dir": str(target_dir),
         "project_name": final_project,

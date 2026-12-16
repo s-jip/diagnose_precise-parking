@@ -282,6 +282,7 @@
             <button class="btn btn-sm" id="btnMeasureMode" onclick="toggleMeasureMode()">两点测距</button>
             <button class="btn btn-sm btn-outline" id="btnClearMeasure" style="display:none" onclick="clearPcdMeasurement()">清除测距</button>
             <button class="btn btn-sm" id="btnToggleComp" onclick="toggleAfterDisableComp()">加载补偿</button>
+            <button class="btn btn-sm btn-outline active-mode" id="btnAlignHeadX" onclick="toggleAlignHeadToPosX()" title="开启后按 pdir 自动绕Z轴旋转：pdir=0 不转，pdir=1 算法点云与模板整体转180°，使 +X 始终指向车头">+X对齐车头</button>
           </div>
           <!-- <div class="sub-toolbar" style="background:#fffbeb;border-bottom-color:#fde68a">
             <span style="font-weight:600;color:#92400e">after_disable 补偿:</span>
@@ -910,12 +911,63 @@
     }
   }
 
-  function renderIssueBanner(jiraId, title, loading = false) {
+  let currentJiraOccurTime = "";
+
+  function parseFlexibleDateTimeMs(tsStr) {
+    const s = String(tsStr || "").trim();
+    if (!s) return NaN;
+    let m = s.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[-\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.:](\d{1,6}))?/);
+    if (!m) {
+      m = s.match(/(\d{4})(\d{2})(\d{2})[-\sT]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:[.:](\d{1,6}))?/);
+    }
+    if (!m) return NaN;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const hh = Number(m[4]), mi = Number(m[5]), ss = Number(m[6] || 0);
+    const ms = m[7] ? Number(String(m[7]).padEnd(3, "0").slice(0, 3)) : 0;
+    return new Date(y, mo - 1, d, hh, mi, ss, ms).getTime();
+  }
+
+  function findTaskIndexByOccurTime(occurTime, tasks) {
+    const raw = String(occurTime || "").trim();
+    const qMs = parseFlexibleDateTimeMs(raw);
+    if (!Number.isFinite(qMs) || !Array.isArray(tasks) || !tasks.length) return -1;
+    const hasSec = /\d{1,2}:\d{2}:\d{2}/.test(raw);
+    const qStartSec = Math.floor(qMs / 1000);
+    const qEndSec = hasSec ? qStartSec : (qStartSec + 59);
+
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      const bMs = parseFlexibleDateTimeMs(t.task_begin_time);
+      const eMsRaw = parseFlexibleDateTimeMs(t.task_end_time);
+      if (!Number.isFinite(bMs)) continue;
+      const eMs = Number.isFinite(eMsRaw) ? eMsRaw : bMs;
+      const bSec = Math.floor(Math.min(bMs, eMs) / 1000);
+      const eSec = Math.floor(Math.max(bMs, eMs) / 1000);
+      if (qEndSec >= bSec && qStartSec <= eSec) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function autoLocateTaskByOccurTime(occurTime) {
+    const idx = findTaskIndexByOccurTime(occurTime, allTasks);
+    if (idx < 0) return false;
+    selectTask(allTasks[idx]);
+    requestAnimationFrame(() => {
+      const activeRow = document.querySelector("#taskTbody tr.task-row.active");
+      if (activeRow) activeRow.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+    return true;
+  }
+
+  function renderIssueBanner(jiraId, title, loading = false, occurTime = "") {
     const el = document.getElementById("issueBanner");
     if (!el) return;
 
     const jid = (jiraId || "").trim();
     const cleanTitle = (title || "").trim();
+    const cleanOccur = (occurTime || "").trim();
     const isStdJira = /^HH-\d+$/i.test(jid);
 
     if (!jid || jid === "未说明") {
@@ -934,10 +986,14 @@
       ? "正在读取问题单描述..."
       : (cleanTitle || "未获取到问题单描述");
 
+    const occurHtml = cleanOccur
+      ? `<span style="flex-shrink:0;margin-left:8px;padding:1px 6px;border-radius:4px;background:#fef3c7;color:#92400e;font-size:12px;font-weight:600;white-space:nowrap">发生时间: ${escapeHtml(cleanOccur)}</span>`
+      : "";
+
     el.style.display = "flex";
     el.className = "issue-banner" + (loading || !cleanTitle ? " muted" : "");
-    el.title = `${jid} ${cleanTitle || ""}`.trim();
-    el.innerHTML = `<span style="flex-shrink:0">当前问题</span>${tagHtml}<span style="flex-shrink:0">:</span><span class="issue-banner-text">${escapeHtml(displayText)}</span>`;
+    el.title = `${jid} ${cleanTitle || ""}${cleanOccur ? ` | 发生时间: ${cleanOccur}` : ""}`.trim();
+    el.innerHTML = `<span style="flex-shrink:0">当前问题</span>${tagHtml}<span style="flex-shrink:0">:</span><span class="issue-banner-text">${escapeHtml(displayText)}</span>${occurHtml}`;
   }
 
   async function fetchAndCacheIssueMeta(logDir, jiraId) {
@@ -948,10 +1004,15 @@
         body: JSON.stringify({ log_dir: logDir, jira_id: jiraId }),
       });
       if (currentLogDir !== logDir) return;
-      renderIssueBanner(jiraId, meta.title || "", false);
+      const occ = (meta.occur_time || "").trim();
+      currentJiraOccurTime = occ;
+      renderIssueBanner(jiraId, meta.title || "", false, occ);
+      if (occ && !currentTask) {
+        autoLocateTaskByOccurTime(occ);
+      }
     } catch {
       if (currentLogDir !== logDir) return;
-      renderIssueBanner(jiraId, "", false);
+      renderIssueBanner(jiraId, "", false, "");
     }
   }
 
@@ -998,17 +1059,22 @@
       }
 
       const initTitle = (data.jira_title || "").trim();
+      const initOccurTime = (data.jira_occur_time || "").trim();
+      currentJiraOccurTime = initOccurTime;
       if (initTitle) {
-        renderIssueBanner(currentJiraId, initTitle, false);
+        renderIssueBanner(currentJiraId, initTitle, false, initOccurTime);
       } else if (/^HH-\d+$/i.test(currentJiraId)) {
-        renderIssueBanner(currentJiraId, "", true);
+        renderIssueBanner(currentJiraId, "", true, initOccurTime);
         fetchAndCacheIssueMeta(data.log_dir, currentJiraId);
       } else {
-        renderIssueBanner(currentJiraId, "", false);
+        renderIssueBanner(currentJiraId, "", false, "");
       }
 
       renderTable();
       renderFullCsvOnce();
+      if (initOccurTime) {
+        autoLocateTaskByOccurTime(initOccurTime);
+      }
     } catch (e) {
       setStatus("加载失败: " + e.message);
       alert(e.message);
@@ -1500,7 +1566,64 @@
     return new THREE.Points(geom, mat);
   }
 
-  function addPcdLayerToScene(layer, forcedRadarFlag = 0) {
+  let algoPcdGroup = null;
+  let alignHeadToPosX = true;
+  let currentPcdPdir = null;
+
+  function parsePdirValue(v) {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n) : null;
+  }
+
+  function ensureAlgoPcdGroup() {
+    if (!algoPcdGroup) {
+      algoPcdGroup = new THREE.Group();
+    }
+    if (pcdGroup && algoPcdGroup.parent !== pcdGroup) {
+      pcdGroup.add(algoPcdGroup);
+    }
+    return algoPcdGroup;
+  }
+
+  function applyHeadAlignmentTransform() {
+    const grp = ensureAlgoPcdGroup();
+    const shouldFlip = alignHeadToPosX && currentPcdPdir === 1;
+    grp.rotation.set(0, 0, shouldFlip ? Math.PI : 0);
+    if (pcdGroup) pcdGroup.updateMatrixWorld(true);
+
+    const btn = document.getElementById("btnAlignHeadX");
+    if (btn) {
+      btn.className = "btn btn-sm btn-outline" + (alignHeadToPosX ? " active-mode" : "");
+      if (!alignHeadToPosX) {
+        btn.textContent = "+X对齐车头: 关";
+        btn.title = "当前保持原始未旋转点云坐标系（点击开启按 pdir 对齐 +X 为车头）";
+      } else if (currentPcdPdir === 1) {
+        btn.textContent = "+X对齐车头 (已转180°)";
+        btn.title = "pdir=1：算法点云与模板已整体绕Z轴旋转180°，使 +X 指向车头（.db3 雷达帧不旋转）";
+      } else if (currentPcdPdir === 2) {
+        btn.textContent = "+X对齐车头 (pdir无效)";
+        btn.title = "pdir=2（车身朝向无效/无法判断），暂未旋转，请核查任务信息";
+      } else if (currentPcdPdir === 0) {
+        btn.textContent = "+X对齐车头 (0°)";
+        btn.title = "pdir=0：当前 +X 已为车头方向，无需旋转";
+      } else {
+        btn.textContent = "+X对齐车头";
+        btn.title = "未读取到有效 pdir，暂未旋转";
+      }
+    }
+  }
+
+  function toggleAlignHeadToPosX() {
+    alignHeadToPosX = !alignHeadToPosX;
+    clearPcdMeasurement();
+    applyHeadAlignmentTransform();
+    if (pcdObjects.length > 0) {
+      setCameraView("top");
+    }
+  }
+
+  function addPcdLayerToScene(layer, forcedRadarFlag = 0, isDb3Frame = false) {
     if (!layer.xyz_b64) return null;
     const xyzBytes = b64ToUint8(layer.xyz_b64);
     const floats = new Float32Array(xyzBytes.buffer);
@@ -1530,9 +1653,13 @@
     if (frontPts) group.add(frontPts);
     if (rearPts)  group.add(rearPts);
     if (otherPts) group.add(otherPts);
-    pcdGroup.add(group);
+    if (isDb3Frame) {
+      pcdGroup.add(group);
+    } else {
+      ensureAlgoPcdGroup().add(group);
+    }
 
-    const obj = { layer, group, frontPts, rearPts, otherPts, roleColor, checked: true };
+    const obj = { layer, group, frontPts, rearPts, otherPts, roleColor, checked: true, isDb3Frame: !!isDb3Frame };
     if (forcedRadarFlag) obj.db3RadarFlag = forcedRadarFlag;
     pcdObjects.push(obj);
     return obj;
@@ -1549,7 +1676,7 @@
         [o.frontPts, o.rearPts, o.otherPts].forEach(pts => {
           if (pts) { pts.geometry.dispose(); pts.material.dispose(); }
         });
-        pcdGroup.remove(o.group);
+        if (o.group.parent) o.group.parent.remove(o.group);
       }
     }
     pcdObjects = [];
@@ -1559,6 +1686,7 @@
   }
 
   function applyPcdDisplayState() {
+    applyHeadAlignmentTransform();
     for (const o of pcdObjects) {
       o.group.visible = o.checked;
       const isTemplate = o.layer.role === "template";
@@ -1890,7 +2018,7 @@
       const params = new URLSearchParams({ path: item.path, ...getRadarQueryParams() });
       const layer = await safeFetchJson("/api/pcd_single?" + params);
       const radarFlag = getDb3RadarFlag(item.radar_name);
-      const obj = addPcdLayerToScene(layer, radarFlag);
+      const obj = addPcdLayerToScene(layer, radarFlag, true);
       if (obj) {
         obj.isDb3Frame = true;
         obj.checked = true;
@@ -2306,6 +2434,8 @@
     try {
       initThree();
       clearPcdScene();
+      currentPcdPdir = parsePdirValue(task ? task.driving_direction : null);
+      applyHeadAlignmentTransform();
       db3ExportedPcds = [];
       if (!keepCamera) {
         afterDisableCompEnabled = false;
@@ -2696,8 +2826,8 @@
     }
   }
 </script>
-<script src="/static/ai_drawer.js?v=20261215"></script>
-<script src="/static/jira_modal.js?v=20261215"></script>
-<script src="/static/db3_player.js?v=20261215"></script>
+<script src="/static/ai_drawer.js?v=20261216"></script>
+<script src="/static/jira_modal.js?v=20261216"></script>
+<script src="/static/db3_player.js?v=20261216"></script>
 </body>
 </html>

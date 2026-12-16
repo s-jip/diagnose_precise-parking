@@ -1,15 +1,20 @@
-#启动本地web服务器（uvicron服务器组件；--host 0.0.0.0监听所有网卡，局域网访问（127.0.0.1本机才能访问）；--port 8000端口号；--reload热重载，修改代码时服务器自动重启）
+1.#启动本地web服务器（uvicron服务器组件；--host 0.0.0.0监听所有网卡，局域网访问（127.0.0.1本机才能访问）；--port 8000端口号；--reload热重载，修改代码时服务器自动重启）
 uvicorn server:app --host 0.0.0.0 --port 8080 --reload 
 
 #不受终端影响，可后台自行运行，除故障和关机外
-nohup uvicorn server:app --host 0.0.0.0 --port 8080 > viewer.log 2>&1 &
+nohup uvicorn server:app --host 0.0.0.0 --port 8003 --reload > /tmp/pp_web_viewer.log 2>&1 &
 
-#访问网址（我的网络IP：10.163.229.228   公司WiFi ip:10.65.196.82）
+# 杀死web服务
+pkill -f "uvicorn server:app" || true
+
+2.#访问网址（我的网络IP：10.163.229.228   公司WiFi ip:10.65.196.82）
 http://localhost:8080
 
-#工具位置修改
+http://10.65.196.82:8080/ # 公司网络下
+
+3.#工具位置修改
 /home/uto/analysis_tool/src/read_log_tool  #（修改为真实位置）
 
-#日志解析和.db3文件存放路径
+4.#日志解析和.db3文件存放路径
 ./workspace/项目名称/车号/日期/JIRA单号 # 日志解析存放路径，.db3文件存放路径 在同目录下的-db3文件夹中
                            /-db

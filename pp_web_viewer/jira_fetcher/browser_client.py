@@ -415,9 +415,14 @@ def _extract_issue_and_links(page: Page, jira_id: str) -> Dict[str, Any]:
      project_name = m_proj.group(1).strip()        
 
     occur_time = ""
-    m_time = re.search(r"发生时间[：:\s]*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})", body_text)
-    if m_time:
-        occur_time = m_time.group(1)
+    for pat_t in (
+        r"发生时间[：:\s]*(\d{4}[-/]\d{2}[-/]\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?)",
+        r"问题开始时间[：:\s]*(\d{4}[-/]\d{2}[-/]\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?)",
+    ):
+        m_time = re.search(pat_t, body_text)
+        if m_time:
+            occur_time = re.sub(r"\s+", " ", m_time.group(1).strip()).replace("/", "-")
+            break
 
     vehicle = ""
     m_veh = re.search(r"车号[：:\s]*([^\n\r]+)", body_text)
@@ -751,6 +756,8 @@ def save_jira_meta(target_dir: Path, meta: Dict[str, Any]) -> None:
     try:
         clean_meta = dict(meta)
         clean_meta["title"] = _clean_issue_title(clean_meta.get("title", ""))
+        if clean_meta.get("occur_time"):
+            clean_meta["occur_time"] = re.sub(r"\s+", " ", str(clean_meta["occur_time"]).strip()).replace("/", "-")
         meta_path = Path(target_dir) / JIRA_META_FILENAME
         meta_path.write_text(json.dumps(clean_meta, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
@@ -1013,22 +1020,41 @@ def download_jira_file_sync(
                 return None
             return rp
 
+        def _dir_matches_jira(dir_name: str, jid: str) -> bool:
+            dn = (dir_name or "").strip().lower()
+            jn = (jid or "").strip().lower()
+            if not dn or not jn:
+                return False
+            # 精确匹配单号边界（支持 HH-259947 及 HH-259947_153012，避免 HH-123 误中 HH-1234）
+            return bool(re.search(rf"(?<![a-z0-9]){re.escape(jn)}(?![0-9])", dn))
+
+        has_real_jid = bool(normalize_jira_id(jira_id))
         issue_dir: Optional[Path] = _is_valid_ws_dir(result.get("log_dir", ""))
-        if issue_dir is None:
+
+        # 1) 若当前打开的日志目录本身就是本次拉取的单号，优先复用该目录
+        if issue_dir is None and has_real_jid:
             cur_dir = _is_valid_ws_dir(target_log_dir)
-            if cur_dir is not None and norm_jid and norm_jid.lower() in cur_dir.name.lower():
+            if cur_dir is not None and _dir_matches_jira(cur_dir.name, norm_jid):
                 issue_dir = cur_dir
-        if issue_dir is None and norm_jid:
+
+        # 2) 在 workspace 标准四级目录中查找本地已存在的该单号目录
+        if issue_dir is None and has_real_jid:
             matched = [
-                p for p in workspace_root.glob(f"*/*/*/{norm_jid}*")
-                if p.is_dir() and "_tmp" not in p.parts
+                p for p in workspace_root.glob("*/*/*/*")
+                if p.is_dir() and "_tmp" not in p.parts and _dir_matches_jira(p.name, norm_jid)
             ]
             if matched:
                 issue_dir = max(matched, key=lambda p: p.stat().st_mtime)
-        if issue_dir is None:
-            issue_dir = _is_valid_ws_dir(target_log_dir)
 
-        db3_root = (issue_dir / "-db3") if issue_dir is not None else (workspace_root / "-db3")
+        # 3) 本地不存在该单号目录时，直接存放到 workspace/<JIRA单号>/-db3（不再串入当前查看的其他单号）
+        if issue_dir is not None:
+            db3_root = issue_dir / "-db3"
+        elif has_real_jid:
+            safe_jid_dir = re.sub(r'[\\/:*?"<>|\s]+', "_", norm_jid).strip("._") or "jira"
+            db3_root = workspace_root / safe_jid_dir / "-db3"
+        else:
+            db3_root = workspace_root / "-db3"
+
         db3_root.mkdir(parents=True, exist_ok=True)
         safe_db3 = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(db3_filename or f"{norm_jid}.db3"))
         if not safe_db3.lower().endswith(".db3"):
