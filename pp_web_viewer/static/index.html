@@ -687,27 +687,106 @@
     updateHistorySelectedCount();
   }
 
-  function removeHistoryItems(items) {
-    if (!items || !items.length) return;
-    const toRemoveRecent = new Set();
-    const toHideWs = new Set(getHiddenWsDirs());
+  function _normDirPath(p) {
+    return String(p || "").trim().replace(/[\\/]+$/, "");
+  }
 
-    for (const item of items) {
-      toRemoveRecent.add(item.path);
-      if (item.source === "workspace") {
-        toHideWs.add(item.path);
+  function _isSameOrSubPath(target, deletedRoot) {
+    const t = _normDirPath(target);
+    const r = _normDirPath(deletedRoot);
+    if (!t || !r) return false;
+    return t === r || t.startsWith(r + "/") || t.startsWith(r + "\\");
+  }
+
+  async function removeHistoryItems(items, deleteDisk = true) {
+    if (!items || !items.length) return;
+
+    const deletedSet = new Set();
+    const failedPaths = new Set();
+    let skippedOutside = [];
+    let failedList = [];
+
+    if (deleteDisk) {
+      const reqPaths = items.map(it => it.path).filter(Boolean);
+      try {
+        const res = await fetch("/api/delete_log_dirs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paths: reqPaths }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error((data && data.detail) || res.statusText);
+
+        (data.deleted || []).forEach(p => deletedSet.add(_normDirPath(p)));
+        (data.already_missing || []).forEach(p => deletedSet.add(_normDirPath(p)));
+        skippedOutside = data.skipped_outside || [];
+        failedList = data.failed || [];
+        failedList.forEach(f => failedPaths.add(_normDirPath(f.path)));
+      } catch (e) {
+        alert("删除本地文件夹失败: " + (e.message || String(e)));
+        return;
       }
     }
 
-    const nextRecent = getRecentDirs().filter(p => !toRemoveRecent.has(p));
+    const toRemoveRecent = new Set();
+    const nextHiddenWs = new Set(getHiddenWsDirs());
+
+    for (const item of items) {
+      const np = _normDirPath(item.path);
+      if (failedPaths.has(np)) continue;
+      toRemoveRecent.add(item.path);
+      toRemoveRecent.add(np);
+      if (deleteDisk && deletedSet.has(np)) {
+        // 已从磁盘删除：同时清除隐藏记录，避免后续重拉同单号被隐藏
+        nextHiddenWs.delete(item.path);
+        nextHiddenWs.delete(np);
+      } else if (!deleteDisk && item.source === "workspace") {
+        nextHiddenWs.add(item.path);
+      }
+    }
+
+    const nextRecent = getRecentDirs().filter(p => !toRemoveRecent.has(p) && !toRemoveRecent.has(_normDirPath(p)));
     localStorage.setItem("pp_recent_dirs", JSON.stringify(nextRecent));
-    setHiddenWsDirs([...toHideWs]);
-    renderQuickHistoryList();
+    setHiddenWsDirs([...nextHiddenWs]);
+
+    // 若删掉了当前已加载的目录，同步清空 .db3 播包与输入框路径
+    if (deleteDisk && deletedSet.size > 0) {
+      const deletedArr = [...deletedSet];
+      const curLoaded = (typeof currentLogDir === "string" && currentLogDir) ? currentLogDir : (logInput ? logInput.value : "");
+      if (curLoaded && deletedArr.some(r => _isSameOrSubPath(curLoaded, r))) {
+        if (window.Db3Player && typeof window.Db3Player.reset === "function") {
+          window.Db3Player.reset("当前日志目录已删除，请重新选择或拉取日志", "");
+        }
+      }
+
+      // 刷新文件夹弹窗（若当前浏览目录刚好被删，则退回 workspace 根目录）
+      const browseInp = document.getElementById("browsePathInput");
+      let nextBrowse = (browseInp && browseInp.value.trim()) || folderState.workspaceDir;
+      if (deletedArr.some(r => _isSameOrSubPath(nextBrowse, r))) {
+        nextBrowse = folderState.workspaceDir;
+      }
+      await browseDir(nextBrowse);
+    } else {
+      renderQuickHistoryList();
+    }
+
+    if (failedList.length > 0) {
+      alert("部分目录删除失败:\n" + failedList.map(f => `${f.path}: ${f.error}`).join("\n"));
+    } else if (skippedOutside.length > 0) {
+      alert("以下目录位于 workspace 外部，已从快捷列表移除（为安全起见未删除外部磁盘文件）:\n" + skippedOutside.join("\n"));
+    }
   }
 
-  function removeSingleHistory(idx) {
+  async function removeSingleHistory(idx) {
     const item = (folderState.renderedHistory || [])[idx];
-    if (item) removeHistoryItems([item]);
+    if (!item) return;
+    if (item.exists === false) {
+      await removeHistoryItems([item], false);
+      return;
+    }
+    const ok = confirm(`确定删除「${item.name}」吗？\n将同步永久删除电脑中该目录及内部的日志、PCD、.db3 文件：\n${item.path}`);
+    if (!ok) return;
+    await removeHistoryItems([item], true);
   }
 
   function toggleSelectAllHistory(checked) {
@@ -737,7 +816,7 @@
     }
   }
 
-  function clearSelectedHistory() {
+  async function clearSelectedHistory() {
     const list = folderState.renderedHistory || [];
     const selected = [];
     document.querySelectorAll("#recentParsedList .history-item-cb:checked").forEach(cb => {
@@ -745,20 +824,22 @@
       if (list[idx]) selected.push(list[idx]);
     });
     if (!selected.length) return;
-    removeHistoryItems(selected);
+    const preview = selected.slice(0, 5).map(it => `- ${it.name}`).join("\n") + (selected.length > 5 ? `\n...等共 ${selected.length} 项` : "");
+    if (!confirm(`确定删除选中的 ${selected.length} 条记录及其对应的本地文件夹（含日志、PCD、.db3）吗？\n\n${preview}`)) return;
+    await removeHistoryItems(selected, true);
   }
 
-  function clearMissingHistory() {
+  async function clearMissingHistory() {
     const missing = (folderState.renderedHistory || []).filter(item => item.exists === false);
     if (!missing.length) return;
-    removeHistoryItems(missing);
+    await removeHistoryItems(missing, false);
   }
 
-  function clearAllHistory() {
+  async function clearAllHistory() {
     const list = folderState.renderedHistory || [];
     if (!list.length) return;
-    if (!confirm(`确定清空全部 ${list.length} 条历史记录吗？（仅清除快捷列表记录，不会删除磁盘文件）`)) return;
-    removeHistoryItems(list);
+    if (!confirm(`确定清空全部 ${list.length} 条记录吗？\n注意：将同步永久删除电脑 workspace 中对应的全部日志目录（含日志、PCD、.db3）！`)) return;
+    await removeHistoryItems(list, true);
   }
 
   function restoreHiddenWsHistory() {
@@ -1140,7 +1221,7 @@
       ["项目名称 (project_name)", task.project_name],
       ["箱型 (container_type)", task.container_type],
       ["设备/作业", `${task.target_device_id || "-"} / ${task.work_status || "-"}`],
-      ["正倒/方向", `rev=${task.is_reverse ?? "-"} / dir=${task.driving_direction ?? "-"}`],
+      ["正倒/方向", `rev=${task.is_reverse ?? "-"} / pdir=${task.driving_direction ?? "-"}`],
       // ["次数 (task_seq)", task.task_seq],
       // ["日期/开始", task.task_begin_time],
       // ["结束时间", task.task_end_time],

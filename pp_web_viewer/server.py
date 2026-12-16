@@ -1332,6 +1332,79 @@ def browse_dirs(path: str = Query("")):
     }
 
 
+@app.post("/api/delete_log_dirs")
+def delete_log_dirs(payload: Dict[str, Any]):
+    """同步删除 workspace 内的指定日志目录（含 -db3 与解析产物），并自动清理向上变空的父目录。"""
+    raw_paths = payload.get("paths")
+    if not isinstance(raw_paths, list) or not raw_paths:
+        raise HTTPException(status_code=400, detail="缺少待删除的目录列表 paths")
+
+    abs_ws = os.path.realpath(WORKSPACE_DIR)
+    deleted: List[str] = []
+    already_missing: List[str] = []
+    skipped_outside: List[str] = []
+    failed: List[Dict[str, str]] = []
+
+    seen = set()
+    for raw in raw_paths:
+        s = str(raw or "").strip()
+        if not s:
+            continue
+        abs_p = os.path.abspath(os.path.expanduser(s))
+        if abs_p in seen:
+            continue
+        seen.add(abs_p)
+
+        if not os.path.exists(abs_p) and not os.path.islink(abs_p):
+            already_missing.append(abs_p)
+            continue
+
+        real_p = os.path.realpath(abs_p)
+        try:
+            in_ws = os.path.commonpath([abs_ws, real_p]) == abs_ws
+        except ValueError:
+            in_ws = False
+
+        # 安全边界：仅允许删除 workspace 内部子目录，禁止删除 workspace 根目录或越界路径
+        if not in_ws or real_p == abs_ws or os.path.islink(abs_p):
+            skipped_outside.append(abs_p)
+            continue
+
+        if os.path.basename(real_p) == "_tmp":
+            skipped_outside.append(abs_p)
+            continue
+
+        try:
+            if os.path.isdir(real_p):
+                shutil.rmtree(real_p)
+            else:
+                os.remove(real_p)
+            deleted.append(abs_p)
+
+            # 向上清理变空的日期/车号/项目目录（止于 workspace 根目录）
+            cur_parent = os.path.dirname(real_p)
+            while cur_parent and cur_parent != abs_ws:
+                try:
+                    if os.path.commonpath([abs_ws, cur_parent]) != abs_ws:
+                        break
+                    if os.path.isdir(cur_parent) and not os.listdir(cur_parent):
+                        os.rmdir(cur_parent)
+                        cur_parent = os.path.dirname(cur_parent)
+                    else:
+                        break
+                except OSError:
+                    break
+        except Exception as e:
+            failed.append({"path": abs_p, "error": str(e)})
+
+    return {
+        "deleted": deleted,
+        "already_missing": already_missing,
+        "skipped_outside": skipped_outside,
+        "failed": failed,
+    }
+
+
 @app.post("/api/upload")
 async def upload_logs(
     files: List[UploadFile] = File(...),
