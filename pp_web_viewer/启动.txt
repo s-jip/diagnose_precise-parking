@@ -18,3 +18,20 @@ http://10.65.196.82:8080/ # 公司网络下
 4.#日志解析和.db3文件存放路径
 ./workspace/项目名称/车号/日期/JIRA单号 # 日志解析存放路径，.db3文件存放路径 在同目录下的-db3文件夹中
                            /-db
+
+5.#在线版打包
+cd ~
+tar -czf ~/pp_web_viewer_online.tar.gz \
+  --exclude='.git' \
+  --exclude='.gitignore' \
+  --exclude='__pycache__' \
+  --exclude='*.pyc' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/.venv' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/.viewer_config.json' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/workspace' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/结构.txt' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/离线.txt' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/jira_fetcher/storage_state.json' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/jira_fetcher/last_login_debug.png' \
+  --exclude='diagnose_precise_parking/pp_web_viewer/jira_fetcher/jira_auth.local.json' \
+  diagnose_precise_parking                           

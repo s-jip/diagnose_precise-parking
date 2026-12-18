@@ -60,7 +60,7 @@ except Exception as _db3_err:
 
 class LoadRequest(BaseModel):
     log_dir: str
-    tool_dir: str
+    tool_dir: str = ""
     project_name: str = ""
     force_reparse: bool = False
 
@@ -586,7 +586,8 @@ def _read_jira_meta_for_dir(abs_log_dir: str) -> Dict[str, Any]:
 
 def _read_pp_plot_config(tool_dir: str) -> Dict[str, Any]:
     """直接读取 config/pp_parser.json 中的 visualization 配置，绕开 Plotly 版本差异"""
-    config_path = os.path.join(os.path.abspath(tool_dir), "config", "pp_parser.json")
+    effective_dir = _resolve_effective_tool_dir(tool_dir)
+    config_path = os.path.join(effective_dir, "config", "pp_parser.json")
     if not os.path.exists(config_path):
         return {"plot_options": {}, "fig_option": {}, "config_found": False, "config_path": config_path}
     with open(config_path, "r", encoding="utf-8") as f:
@@ -1205,28 +1206,113 @@ def check_dirs_exist(req: CheckDirsRequest):
 
 
 DEFAULT_TOOL_DIR = "/home/uto/autoanalysis_tools/ers/read_log_tool"
+SERVER_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".viewer_config.json")
+
+
+def _load_server_config() -> Dict[str, Any]:
+    if not os.path.isfile(SERVER_CONFIG_PATH):
+        return {}
+    try:
+        with open(SERVER_CONFIG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_server_config(updates: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = _load_server_config()
+    cfg.update(updates)
+    with open(SERVER_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg
+
+
+def _resolve_server_tool_dir(saved_tool: str = "") -> Dict[str, Any]:
+    """
+    以部署机服务端配置为唯一权威，按优先级解析工具目录：
+    1. 环境变量 PP_TOOL_DIR（若有效）
+    2. 部署机持久化的 .viewer_config.json（所有远程访问者自动同步此值）
+    3. 代码默认路径 DEFAULT_TOOL_DIR（若在部署机存在）
+    4. 客户端缓存 saved_tool（仅当以上均无效且该路径在部署机存在时兜底并自动写盘）
+    """
+    env_tool = (os.environ.get("PP_TOOL_DIR") or "").strip()
+    if env_tool:
+        env_abs = os.path.abspath(os.path.expanduser(env_tool))
+        if os.path.isdir(env_abs):
+            return {"tool_dir": env_abs, "exists": True, "source": "env"}
+
+    srv_cfg = _load_server_config()
+    srv_tool = str(srv_cfg.get("tool_dir") or "").strip()
+    if srv_tool:
+        srv_abs = os.path.abspath(os.path.expanduser(srv_tool))
+        if os.path.isdir(srv_abs):
+            return {"tool_dir": srv_abs, "exists": True, "source": "server_saved"}
+
+    default_abs = os.path.abspath(os.path.expanduser(DEFAULT_TOOL_DIR))
+    if os.path.isdir(default_abs):
+        return {"tool_dir": default_abs, "exists": True, "source": "default"}
+
+    saved_clean = (saved_tool or "").strip()
+    if saved_clean:
+        saved_abs = os.path.abspath(os.path.expanduser(saved_clean))
+        if os.path.isdir(saved_abs):
+            try:
+                _save_server_config({"tool_dir": saved_abs})
+            except Exception:
+                pass
+            return {"tool_dir": saved_abs, "exists": True, "source": "saved_synced"}
+
+    return {"tool_dir": srv_tool or default_abs, "exists": False, "source": "missing"}
+
+
+def _resolve_effective_tool_dir(req_tool_dir: str = "") -> str:
+    """供 /api/load、曲线配置读取使用：客户端传的路径在部署机失效时自动回退到服务端有效路径"""
+    raw = (req_tool_dir or "").strip()
+    if raw:
+        abs_p = os.path.abspath(os.path.expanduser(raw))
+        if os.path.isdir(abs_p):
+            return abs_p
+    return _resolve_server_tool_dir("")["tool_dir"]
+
+
+class ToolConfigRequest(BaseModel):
+    tool_dir: str = ""
 
 
 @app.get("/api/config")
 def get_default_config(saved_tool: str = Query("")):
-    """优先使用并校验已保存的工具目录；未设置或失效时检测默认位置"""
-    saved_clean = saved_tool.strip()
-    if saved_clean:
-        saved_abs = os.path.abspath(os.path.expanduser(saved_clean))
-        if os.path.isdir(saved_abs):
-            return {
-                "tool_dir": saved_abs,
-                "exists": True,
-                "source": "saved",
-                "workspace_dir": os.path.abspath(WORKSPACE_DIR),
-            }
-
-    default_abs = os.path.abspath(os.path.expanduser(DEFAULT_TOOL_DIR))
-    default_exists = os.path.isdir(default_abs)
+    """下发部署机权威的工具目录配置（其他电脑打开页面即自动同步）"""
+    info = _resolve_server_tool_dir(saved_tool)
     return {
-        "tool_dir": default_abs if (default_exists or not saved_clean) else saved_clean,
-        "exists": default_exists,
-        "source": "default" if (default_exists or not saved_clean) else "saved_invalid",
+        "tool_dir": info["tool_dir"],
+        "exists": info["exists"],
+        "source": info["source"],
+        "workspace_dir": os.path.abspath(WORKSPACE_DIR),
+    }
+
+
+@app.post("/api/config")
+def update_server_config(req: ToolConfigRequest):
+    """修改工具目录时校验并写入部署机 .viewer_config.json，所有远程电脑同步生效"""
+    raw = (req.tool_dir or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="工具目录不能为空")
+    abs_p = os.path.abspath(os.path.expanduser(raw))
+    if not os.path.isdir(abs_p):
+        return {
+            "tool_dir": raw,
+            "exists": False,
+            "saved": False,
+            "detail": f"部署机上不存在该工具目录: {abs_p}",
+            "workspace_dir": os.path.abspath(WORKSPACE_DIR),
+        }
+    _save_server_config({"tool_dir": abs_p})
+    return {
+        "tool_dir": abs_p,
+        "exists": True,
+        "saved": True,
+        "source": "server_saved",
         "workspace_dir": os.path.abspath(WORKSPACE_DIR),
     }
 
@@ -1454,7 +1540,7 @@ async def upload_logs(
 def load_and_parse(req: LoadRequest):
     try:
         abs_log_dir = os.path.abspath(req.log_dir.strip())
-        abs_tool_dir = os.path.abspath(req.tool_dir.strip())
+        abs_tool_dir = _resolve_effective_tool_dir(req.tool_dir)
         if not os.path.isdir(abs_log_dir):
             raise HTTPException(status_code=400, detail=f"日志目录不存在: {abs_log_dir}")
 

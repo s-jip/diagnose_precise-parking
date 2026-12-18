@@ -54,7 +54,11 @@ tar -czf ~/pp_local_viewer_standalone.tar.gz \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
   --exclude='pp_local_viewer/.venv' \
+  --exclude='pp_local_viewer/.pylibs' \
+  --exclude='pp_local_viewer/.viewer_config.json' \
   --exclude='pp_local_viewer/workspace' \
+  --exclude='pp_local_viewer/结构.txt' \
   --exclude='pp_local_viewer/jira_fetcher/storage_state.json' \
   --exclude='pp_local_viewer/jira_fetcher/last_login_debug.png' \
+  --exclude='pp_local_viewer/jira_fetcher/jira_auth.local.json' \
   pp_local_viewer

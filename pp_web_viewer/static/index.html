@@ -182,7 +182,7 @@
     <h1>精停问题可视化分析台</h1>
     <div class="ctrl-group">
       <label>工具目录:</label>
-      <input type="text" id="toolDir" style="width:250px" placeholder="/home/uto/analysis_tool/src/read_log_tool" />
+      <input type="text" id="toolDir" style="width:250px" placeholder="部署机工具目录（回车保存并全局同步）" onkeydown="if(event.key==='Enter') this.blur()" />
     </div>
     <div class="ctrl-group">
       <label>日志目录:</label>
@@ -438,27 +438,28 @@
 
   const toolInput = document.getElementById("toolDir");
   const logInput = document.getElementById("logDir");
-  toolInput.value = localStorage.getItem("pp_tool_dir") || "/home/uto/analysis_tool/src/read_log_tool";
+  toolInput.value = localStorage.getItem("pp_tool_dir") || "";
   logInput.value = localStorage.getItem("pp_log_dir") || "";
-
-  toolInput.addEventListener("input", () => {
-    localStorage.setItem("pp_tool_dir", toolInput.value.trim());
-  });
 
   toolInput.addEventListener("change", async () => {
     const val = toolInput.value.trim();
-    localStorage.setItem("pp_tool_dir", val);
     if (!val) return;
     try {
-      const cfg = await safeFetchJson("/api/config?" + new URLSearchParams({ saved_tool: val }));
-      if (cfg.exists && cfg.source === "saved") {
+      const cfg = await safeFetchJson("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tool_dir: val }),
+      });
+      if (cfg.exists && cfg.saved) {
         toolInput.value = cfg.tool_dir;
         localStorage.setItem("pp_tool_dir", cfg.tool_dir);
-        setStatus(`工具目录已自动保留并验证有效: ${cfg.tool_dir}`);
+        setStatus(`工具目录已保存到部署机并全局同步: ${cfg.tool_dir}`);
       } else {
-        setStatus(`注意：当前填写的工具目录不存在 (${val})，请检查路径`);
+        setStatus(cfg.detail || `注意：部署机上不存在该工具目录 (${val})，请检查路径`);
       }
-    } catch {}
+    } catch (e) {
+      setStatus("保存工具目录失败: " + e.message);
+    }
   });
 
   (async function initToolDirConfig() {
@@ -470,7 +471,7 @@
         localStorage.setItem("pp_tool_dir", cfg.tool_dir);
       }
       if (cfg && !cfg.exists) {
-        setStatus(`未检测到默认工具目录 (${cfg.tool_dir})，请在顶部「工具目录」填写实际路径`);
+        setStatus(`未检测到部署机工具目录 (${cfg.tool_dir})，请在顶部「工具目录」填写部署机实际路径并回车保存`);
       }
     } catch {}
   })();
