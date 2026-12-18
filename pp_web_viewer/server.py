@@ -63,7 +63,7 @@ class LoadRequest(BaseModel):
     tool_dir: str = ""
     project_name: str = ""
     force_reparse: bool = False
-
+    jira_id: Optional[str] = None
 
 def _clean_val(v: Any) -> Any:
     """将 numpy/pandas 类型及 NaN/Inf 转为合法 JSON 值"""
@@ -542,11 +542,20 @@ def _maybe_relocate_unknown_ws_dir(
 
 def _resolve_jira_id_for_dir(abs_log_dir: str) -> str:
     """
-    根据统一归档路径 workspace/<项目>/<车号>/<日期>/<问题单号> 提取问题单号：
+    优先读取目录下 .jira_meta.json 中记录的 jira_id；
+    其次根据统一归档路径 workspace/<项目>/<车号>/<日期>/<问题单号> 提取问题单号：
     - manual_* / 旧日期时间戳目录 / 未识别出单号 -> 返回 "未说明"
     - HH-257699 或 HH-257699_140715 -> 返回 "HH-257699"
     - 其他自定义填写的单号 -> 原样返回
     """
+    meta = _read_jira_meta_for_dir(abs_log_dir)
+    meta_jid = str(meta.get("jira_id") or "").strip()
+    if meta_jid:
+        if meta_jid == "未说明" or meta_jid.lower().startswith("manual_"):
+            return "未说明"
+        m_meta_std = re.match(r"^([A-Za-z]{2,10}-\d{2,10})$", meta_jid)
+        return m_meta_std.group(1).upper() if m_meta_std else meta_jid
+
     abs_ws = os.path.abspath(WORKSPACE_DIR)
     abs_dir = os.path.abspath(abs_log_dir)
 
@@ -1566,6 +1575,26 @@ def load_and_parse(req: LoadRequest):
                     parse_warning = f"run.sh 返回非零 (code={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}"
             else:
                 parse_warning = f"未找到 run.sh ({run_sh})，已跳过解析直接读取原文日志与点云"
+
+        if req.jira_id is not None:
+            raw_jid = req.jira_id.strip()
+            meta_path = os.path.join(abs_log_dir, ".jira_meta.json")
+            old_meta = _read_jira_meta_for_dir(abs_log_dir)
+            if raw_jid:
+                m_std = re.match(r"^([A-Za-z]{2,10}-\d{2,10})$", raw_jid)
+                norm_jid = m_std.group(1).upper() if m_std else raw_jid
+                if str(old_meta.get("jira_id") or "").strip().upper() != norm_jid.upper():
+                    new_meta = {"jira_id": norm_jid, "title": "", "occur_time": ""}
+                else:
+                    new_meta = dict(old_meta)
+                    new_meta["jira_id"] = norm_jid
+            else:
+                new_meta = {"jira_id": "未说明", "title": "", "occur_time": ""}
+            try:
+                with open(meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(new_meta, mf, ensure_ascii=False, indent=2)
+            except OSError:
+                pass
 
         # 正常分支：存在统计 CSV
         if os.path.exists(csv_path):

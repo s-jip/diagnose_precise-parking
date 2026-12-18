@@ -3,7 +3,7 @@
   const STORAGE_OPEN_KEY = "pp_ai_drawer_open";
 
   const state = {
-    open: localStorage.getItem(STORAGE_OPEN_KEY) === "1",
+    open: false,
     sessionId: "",
     activeModel: localStorage.getItem(STORAGE_MODEL_KEY) || "opencode/deepseek-v4.1-flash-free",
     running: false,
@@ -463,7 +463,7 @@
     if (!btn) return;
     if (bannerDiagnosing) {
       btn.disabled = true;
-      btn.textContent = "诊断中";
+      btn.textContent = "诊断中...";
       btn.title = "AI 正在后台诊断，出结果后将自动弹出右侧诊断框";
       btn.style.background = "#16a34a";
       btn.style.borderColor = "#15803d";
