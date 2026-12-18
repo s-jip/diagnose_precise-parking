@@ -971,11 +971,14 @@
     const cleanOccur = (occurTime || "").trim();
     const isStdJira = /^HH-\d+$/i.test(jid);
 
+    const aiQuickDiagBtn = `<button type="button" id="btnBannerAiDiagnose" onclick="if(window.AiDrawer && typeof window.AiDrawer.diagnoseCurrentIssue==='function'){window.AiDrawer.diagnoseCurrentIssue();}else{alert('AI 诊断组件未加载到最新版本，请按 Ctrl+Shift+R 强制刷新页面');}" style="flex-shrink:0;margin-left:8px;padding:2px 10px;border:1px solid #f59e0b;border-radius:4px;background:#fffbeb;color:#b45309;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap" title="一键诊断当前问题，出结果后自动弹出 AI 诊断助手">AI一键诊断</button>`;
+
     if (!jid || jid === "未说明") {
       el.style.display = "flex";
       el.className = "issue-banner muted";
       el.title = "当前目录未关联问题单号";
-      el.innerHTML = `<span style="flex-shrink:0">当前问题:</span><span class="issue-banner-text" style="font-weight:400">未说明</span>`;
+      el.innerHTML = `<span style="flex-shrink:0">当前问题:</span><span class="issue-banner-text" style="font-weight:400">未说明</span>${aiQuickDiagBtn}`;
+      if (window.AiDrawer && typeof window.AiDrawer.syncBannerBtn === "function") window.AiDrawer.syncBannerBtn();
       return;
     }
 
@@ -994,7 +997,8 @@
     el.style.display = "flex";
     el.className = "issue-banner" + (loading || !cleanTitle ? " muted" : "");
     el.title = `${jid} ${cleanTitle || ""}${cleanOccur ? ` | 发生时间: ${cleanOccur}` : ""}`.trim();
-    el.innerHTML = `<span style="flex-shrink:0">当前问题</span>${tagHtml}<span style="flex-shrink:0">:</span><span class="issue-banner-text">${escapeHtml(displayText)}</span>${occurHtml}`;
+    el.innerHTML = `<span style="flex-shrink:0">当前问题</span>${tagHtml}<span style="flex-shrink:0">:</span><span class="issue-banner-text">${escapeHtml(displayText)}</span>${occurHtml}${aiQuickDiagBtn}`;
+    if (window.AiDrawer && typeof window.AiDrawer.syncBannerBtn === "function") window.AiDrawer.syncBannerBtn();
   }
 
   async function fetchAndCacheIssueMeta(logDir, jiraId) {
@@ -2827,8 +2831,8 @@
     }
   }
 </script>
-<script src="/static/ai_drawer.js?v=20261216"></script>
-<script src="/static/jira_modal.js?v=20261216"></script>
-<script src="/static/db3_player.js?v=20261216"></script>
+<script src="/static/ai_drawer.js?v=20261218"></script>
+<script src="/static/jira_modal.js?v=20261218"></script>
+<script src="/static/db3_player.js?v=20261218"></script>
 </body>
 </html>

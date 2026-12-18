@@ -20,6 +20,19 @@
       .replace(/"/g, "&quot;");
   }
 
+  function stripLeadingPreamble(mdText) {
+    const raw = String(mdText || "");
+    if (!raw) return "";
+    // 命中「核心结论」标题时，直接截掉前方所有英文提示和路由开场白
+    const m = raw.match(/(?:^|\n)[ \t]*(?:#{1,4}[ \t]+核心结论[^\n]*|(?:\*\*)?核心结论(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\n|$))/);
+    if (m && m.index >= 0) {
+      const idx = raw[m.index] === "\n" ? m.index + 1 : m.index;
+      return raw.slice(idx);
+    }
+    // 普通定向问答无「核心结论」时，只去掉英文过渡句
+    return raw.replace(/^(?:[ \t]*(?:I'll|I will|Let me|I am going to|I'm going to)[^\n]*(?:\n+|$))+/i, "");
+  }
+
   function renderLightweightMarkdown(mdText) {
     const codeBlocks = [];
     let safe = escHtml(mdText || "");
@@ -295,6 +308,7 @@
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
+      let autoOpened = false;
 
       while (true) {
         const { value, done } = await reader.read();
@@ -334,9 +348,12 @@
             row.textContent = `${toolCount}. ${evt.summary || "调用工具"}`;
             toolListEl.appendChild(row);
           } else if (evt.type === "delta") {
-            statusEl.style.display = "none";
             accText += evt.text || "";
-            mdEl.innerHTML = renderLightweightMarkdown(accText);
+            const cleaned = stripLeadingPreamble(accText);
+            if (cleaned.trim()) {
+              statusEl.style.display = "none";
+              mdEl.innerHTML = renderLightweightMarkdown(cleaned);
+            }
           } else if (evt.type === "meta") {
             if (evt.model) modelTag.textContent = evt.model;
             if (evt.tokens && evt.tokens.output) {
@@ -346,13 +363,39 @@
             statusEl.style.display = "none";
             errEl.style.display = "";
             errEl.textContent = evt.message || "调用异常";
+            if (!autoOpened && !state.open) {
+              autoOpened = true;
+              toggleDrawer(true);
+            }
           } else if (evt.type === "done") {
             statusEl.style.display = "none";
+            const cleaned = stripLeadingPreamble(accText);
+            if (cleaned.trim()) {
+              mdEl.innerHTML = renderLightweightMarkdown(cleaned);
+            } else if (accText.trim()) {
+              mdEl.innerHTML = renderLightweightMarkdown(accText);
+            }
             if (evt.model) modelTag.textContent = evt.model;
             if (evt.session_id) state.sessionId = evt.session_id;
+            if (!autoOpened && !state.open) {
+              autoOpened = true;
+              toggleDrawer(true);
+              requestAnimationFrame(() => {
+                box.scrollTop += botEl.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+              });
+            }
           }
-          box.scrollTop = box.scrollHeight;
+          if (state.open && evt.type !== "done") {
+            box.scrollTop = box.scrollHeight;
+          }
         }
+      }
+      if (!autoOpened && !state.open && accText.trim()) {
+        autoOpened = true;
+        toggleDrawer(true);
+        requestAnimationFrame(() => {
+          box.scrollTop += botEl.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+        });
       }
     } catch (e) {
       statusEl.style.display = "none";
@@ -360,12 +403,14 @@
         errEl.style.display = "";
         errEl.textContent = "已手动停止本次分析。";
       } else {
+        if (!state.open) toggleDrawer(true);
         errEl.style.display = "";
         errEl.textContent = "请求失败: " + (e.message || String(e));
       }
     } finally {
       state.abortCtrl = null;
       setRunningUi(false);
+      setBannerDiagnoseState(false);
     }
   }
 
@@ -408,6 +453,65 @@
     }
     if (state.open) updateContextBanner();
     if (typeof resizeActiveViews === "function") resizeActiveViews();
+  }
+
+  let bannerDiagnosing = false;
+
+  function setBannerDiagnoseState(running) {
+    bannerDiagnosing = !!running;
+    const btn = document.getElementById("btnBannerAiDiagnose");
+    if (!btn) return;
+    if (bannerDiagnosing) {
+      btn.disabled = true;
+      btn.textContent = "诊断中";
+      btn.title = "AI 正在后台诊断，出结果后将自动弹出右侧诊断框";
+      btn.style.background = "#16a34a";
+      btn.style.borderColor = "#15803d";
+      btn.style.color = "#ffffff";
+      btn.style.cursor = "wait";
+    } else {
+      btn.disabled = false;
+      btn.textContent = "AI一键诊断";
+      btn.title = "一键诊断当前问题，出结果后自动弹出 AI 诊断助手";
+      btn.style.background = "#fffbeb";
+      btn.style.borderColor = "#f59e0b";
+      btn.style.color = "#b45309";
+      btn.style.cursor = "pointer";
+    }
+  }
+
+  function syncBannerBtn() {
+    setBannerDiagnoseState(bannerDiagnosing || !!state.abortCtrl);
+  }
+
+  function buildCurrentIssueQuestion() {
+    const banner = document.getElementById("issueBanner");
+    const issueText = banner && !banner.classList.contains("muted")
+      ? (banner.title || "").trim()
+      : "";
+    const occ = (typeof currentJiraOccurTime !== "undefined" && currentJiraOccurTime)
+      ? String(currentJiraOccurTime).trim()
+      : "";
+
+    if (issueText && !issueText.includes("正在读取")) {
+      const timeNote = occ
+        ? `（注意：若标题/描述中人工标注的时间与发生时间 ${occ} 不一致，一律以发生时间 ${occ} 为准）`
+        : "";
+      return `请结合当前问题单描述分析本次精停任务原因：${issueText}${timeNote}`;
+    }
+    return "根据问题单当前信息，分析精停任务状况";
+  }
+
+  function diagnoseCurrentIssue() {
+    if (state.abortCtrl) {
+      setBannerDiagnoseState(true);
+      return;
+    }
+    setBannerDiagnoseState(true);
+    const p = sendQuestion(buildCurrentIssueQuestion());
+    Promise.resolve(p).finally(() => {
+      if (!state.abortCtrl) setBannerDiagnoseState(false);
+    });
   }
 
   async function loadModels(forceRefresh = false) {
@@ -530,14 +634,8 @@
       btn.onclick = () => {
         let q = btn.getAttribute("data-q") || "";
         if (q === "__CURRENT_ISSUE__") {
-          const banner = document.getElementById("issueBanner");
-          const issueText = banner && !banner.classList.contains("muted")
-            ? (banner.title || banner.textContent || "").trim()
-            : "";
-
-          q = issueText && !issueText.includes("正在读取")
-            ? `请结合当前问题单描述分析本次精停任务原因：${issueText}`
-            : "根据问题单当前信息，分析精停任务状况";
+          diagnoseCurrentIssue();
+          return;
         }
         sendQuestion(q);
       };
@@ -553,6 +651,8 @@
     toggle: toggleDrawer,
     reset: resetSession,
     send: sendQuestion,
+    diagnoseCurrentIssue,
+    syncBannerBtn,
   };
 
   if (document.readyState === "loading") {

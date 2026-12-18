@@ -102,6 +102,23 @@ def format_context_snapshot(context: Dict[str, Any]) -> str:
         csv_candidate = Path(log_dir) / "uto_precise_parking_all_logs_statistics.csv"
         if csv_candidate.is_file():
             lines.append(f"- 统计 CSV 路径: {csv_candidate}")
+        meta_candidate = Path(log_dir) / ".jira_meta.json"
+        if meta_candidate.is_file():
+            try:
+                jmeta = json.loads(meta_candidate.read_text(encoding="utf-8"))
+                if isinstance(jmeta, dict):
+                    jid = str(jmeta.get("jira_id") or "").strip()
+                    jtitle = str(jmeta.get("title") or "").strip()
+                    joccur = str(jmeta.get("occur_time") or "").strip()
+                    if jid or jtitle:
+                        lines.append(f"- 当前问题单: {jid} {jtitle}".strip())
+                    if joccur:
+                        lines.append(
+                            f"- 问题单发生时间(权威时间基准): {joccur}"
+                            f"（若标题/描述中的标注时间与发生时间不一致，一律优先相信发生时间 {joccur}）"
+                        )
+            except Exception:
+                pass
 
     has_csv = context.get("has_csv", True)
     lines.append(

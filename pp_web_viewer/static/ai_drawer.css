@@ -246,9 +246,9 @@
   font-size: 11.5px;
   color: #64748b;
 }
-/* 末尾核心结论醒目红字高亮 */
+/* 开头核心结论醒目红字高亮 */
 .ai-md .ai-conclusion-box {
-  margin-top: 10px;
+  margin: 0 0 10px 0;
   padding: 8px 10px;
   border-left: 3px solid #dc2626;
   background: #fef2f2;
