@@ -796,6 +796,31 @@ def get_or_fetch_jira_meta_sync(log_dir: str, jira_id: str) -> Dict[str, Any]:
     return meta
 
 
+def _verify_db3_integrity(path: Path) -> None:
+    """快速校验 .db3 SQLite 结构与尾部记录是否完整，防止弱网断流残包落盘。"""
+    import sqlite3
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path))
+        cur = conn.cursor()
+        tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if not tables:
+            raise sqlite3.DatabaseError("empty database")
+        if "topics" in tables:
+            cur.execute("SELECT COUNT(*) FROM topics").fetchone()
+        if "messages" in tables:
+            # 读取末尾记录，毫秒级即可暴露大文件尾部截断损坏
+            cur.execute("SELECT id FROM messages ORDER BY id DESC LIMIT 1").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError(f".db3 文件未下载完整或已损坏（SQLite 校验失败: {exc}），已自动丢弃")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def _download_url_to_path(
     detail_url: str,
     norm_jid: str,
@@ -806,7 +831,7 @@ def _download_url_to_path(
     emit: Callable[[Dict[str, Any]], None],
     label_prefix: str = "",
 ) -> int:
-    """复用登录态流式下载单个文件到 dest_path（支持 JSON 报错识别与 Playwright 兜底）。"""
+    """复用登录态流式下载单个文件（支持 Range 断点续传、断流自动重连、大小与 .db3 完整性校验）。"""
     disp_name = dest_path.name.removesuffix(".part") if hasattr(str, "removesuffix") else re.sub(r"\.part$", "", dest_path.name)
     emit({
         "status": "downloading",
@@ -816,27 +841,83 @@ def _download_url_to_path(
         "message": f"{label_prefix}开始下载 {disp_name}...",
     })
 
+    # 清理可能残留的旧临时文件
+    if dest_path.is_file():
+        try:
+            dest_path.unlink()
+        except OSError:
+            pass
+
     need_pw_fallback = False
     server_err_msg = ""
-    sess = _build_requests_session_from_storage(
-        verify_ssl=bool(cfg.get("verify_ssl", False)),
-        referer=detail_url,
-    )
-    try:
-        with sess.get(file_url, stream=True, timeout=(20, 1200), allow_redirects=True) as resp:
-            ctype = (resp.headers.get("Content-Type") or "").lower()
-            if resp.status_code >= 400 or any(t in ctype for t in ("text/html", "application/json", "text/plain")):
-                preview = b""
-                for chunk in resp.iter_content(chunk_size=4096):
-                    preview = chunk
-                    break
-                server_err_msg = _extract_json_error(preview)
-                need_pw_fallback = True
-            else:
-                total = int(resp.headers.get("Content-Length") or 0)
-                downloaded = 0
+    verify_ssl = bool(cfg.get("verify_ssl", False))
+    sess = _build_requests_session_from_storage(verify_ssl=verify_ssl, referer=detail_url)
+
+    max_retries = 12
+    full_restart_count = 0
+    total = 0
+    downloaded = 0
+    download_ok = False
+
+    for attempt in range(max_retries):
+        req_headers: Dict[str, str] = {}
+        if downloaded > 0:
+            req_headers["Range"] = f"bytes={downloaded}-"
+
+        try:
+            # 读超时设为 120s：避免弱网断流时僵死 20 分钟，及时触发断点续传
+            with sess.get(file_url, headers=req_headers, stream=True, timeout=(20, 120), allow_redirects=True) as resp:
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+
+                if resp.status_code == 416:
+                    if total > 0 and downloaded >= total:
+                        download_ok = True
+                        break
+                    downloaded = 0
+                    if dest_path.is_file():
+                        try:
+                            dest_path.unlink()
+                        except OSError:
+                            pass
+                    continue
+
+                if resp.status_code >= 400 or any(t in ctype for t in ("text/html", "application/json", "text/plain")):
+                    preview = b""
+                    for chunk in resp.iter_content(chunk_size=4096):
+                        preview = chunk
+                        break
+                    j_err = _extract_json_error(preview)
+                    if downloaded == 0:
+                        server_err_msg = j_err or f"HTTP {resp.status_code}"
+                        need_pw_fallback = True
+                        break
+                    raise IOError(j_err or f"断点续传返回 HTTP {resp.status_code}")
+
+                if resp.status_code == 206 and downloaded > 0:
+                    cr = resp.headers.get("Content-Range") or ""
+                    m_cr = re.search(r"bytes\s+\d+-\d+/(\d+)", cr, re.IGNORECASE)
+                    if m_cr:
+                        total = int(m_cr.group(1))
+                    elif total == 0 and resp.headers.get("Content-Length"):
+                        total = downloaded + int(resp.headers["Content-Length"])
+                    file_mode = "ab"
+                else:
+                    if downloaded > 0:
+                        # 服务端不支持 Range，忽略偏移从头下；限制重下次数防止死循环
+                        full_restart_count += 1
+                        if full_restart_count > 2:
+                            raise RuntimeError(
+                                f"远端服务器不支持断点续传且连接多次中断（已重下 {full_restart_count} 次）"
+                            )
+                        downloaded = 0
+                    cl = int(resp.headers.get("Content-Length") or 0)
+                    if cl > 0:
+                        total = cl
+                    file_mode = "wb"
+
                 last_report = 0.0
-                with open(str(dest_path), "wb") as f:
+                resume_tag = f"（续传第{attempt}次）" if attempt > 0 and file_mode == "ab" else ""
+                with open(str(dest_path), file_mode) as f:
                     for chunk in resp.iter_content(chunk_size=1024 * 512):
                         if not chunk:
                             continue
@@ -851,17 +932,50 @@ def _download_url_to_path(
                                 "downloaded_bytes": downloaded,
                                 "total_bytes": total,
                                 "percent": pct,
-                                "message": f"{label_prefix}正在下载 {disp_name}...",
+                                "message": f"{label_prefix}正在下载 {disp_name}{resume_tag}...",
                             })
+
                 if dest_path.is_file() and dest_path.stat().st_size < 4096:
                     j_err = _extract_json_error(dest_path.read_bytes())
                     if j_err:
                         server_err_msg = j_err
-                        dest_path.unlink()
+                        try:
+                            dest_path.unlink()
+                        except OSError:
+                            pass
                         need_pw_fallback = True
-    except Exception as exc:
-        server_err_msg = server_err_msg or str(exc)
-        need_pw_fallback = True
+                        break
+
+                if total > 0 and downloaded < total:
+                    raise IOError(f"连接提前中断（已收 {downloaded}/{total} 字节）")
+
+                download_ok = True
+                break
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            last_err = str(exc)
+            if downloaded == 0 and attempt == 0:
+                server_err_msg = server_err_msg or last_err
+                need_pw_fallback = True
+                break
+            if attempt + 1 < max_retries:
+                wait_s = min(15, 3 + attempt * 2)
+                pct = round(downloaded * 100.0 / total, 1) if total > 0 else 0
+                mb = downloaded / (1024.0 * 1024.0)
+                emit({
+                    "status": "downloading",
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": total,
+                    "percent": pct,
+                    "message": f"{label_prefix}网络抖动中断（已下 {mb:.1f} MB），{wait_s}s 后自动续传 ({attempt + 1}/{max_retries - 1})...",
+                })
+                time.sleep(wait_s)
+                sess = _build_requests_session_from_storage(verify_ssl=verify_ssl, referer=detail_url)
+                continue
+            raise RuntimeError(
+                f"文件 {disp_name} 多次断点续传仍中断（已下 {downloaded}/{total or '未知'} 字节）：{last_err}"
+            )
 
     if need_pw_fallback:
         emit({
@@ -872,22 +986,40 @@ def _download_url_to_path(
         try:
             size = _download_via_playwright_fallback(detail_url, norm_jid, file_url, orig_filename, dest_path, cfg)
             emit({"status": "downloading", "downloaded_bytes": size, "total_bytes": size, "percent": 100})
+            download_ok = True
         except Exception as pw_exc:
             detail = server_err_msg or str(pw_exc)
             raise RuntimeError(
                 f"下载失败（{detail}）。请先在原问题单页面确认 {disp_name} 是否还能正常下载。"
             )
 
-    if not dest_path.is_file() or dest_path.stat().st_size == 0:
+    if not download_ok or not dest_path.is_file() or dest_path.stat().st_size == 0:
         raise RuntimeError(f"文件 {disp_name} 下载失败或下载到的文件为空。")
 
-    if dest_path.stat().st_size < 4096:
+    actual_size = dest_path.stat().st_size
+    if actual_size < 4096:
         j_err = _extract_json_error(dest_path.read_bytes())
         if j_err:
-            dest_path.unlink()
-            raise RuntimeError(f"远端数据中台返回错误: {j_err}")
+            try:
+                dest_path.unlink()
+            except OSError:
+                pass
+            raise RuntimeError(f"下载失败（{j_err}）。请先在原问题单页面确认 {disp_name} 是否还能正常下载。")
 
-    return dest_path.stat().st_size
+    if total > 0 and not need_pw_fallback and actual_size < total:
+        raise RuntimeError(f"文件 {disp_name} 下载不完整（实际 {actual_size} / 预期 {total} 字节），已放弃保存。")
+
+    if disp_name.lower().endswith(".db3") or (orig_filename or "").lower().endswith(".db3"):
+        emit({
+            "status": "downloading",
+            "downloaded_bytes": actual_size,
+            "total_bytes": total or actual_size,
+            "percent": 99.9,
+            "message": f"{label_prefix}正在校验 {disp_name} 完整性...",
+        })
+        _verify_db3_integrity(dest_path)
+
+    return actual_size
 
 
 def download_jira_file_sync(

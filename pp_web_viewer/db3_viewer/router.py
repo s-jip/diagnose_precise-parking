@@ -249,6 +249,12 @@ def db3_info(db3_path: str = Query(...)):
     try:
         idx = get_bag_index(abs_p)
     except Exception as e:
+        err_low = str(e).lower()
+        if any(k in err_low for k in ("malformed", "not a database", "corrupt", "disk image")):
+            raise HTTPException(
+                status_code=400,
+                detail=f".db3 文件已损坏或未下载完整（{e}），请删除该残缺文件后重新下载或上传完整包。",
+            )
         raise HTTPException(status_code=500, detail=f"读取 .db3 索引失败: {e}")
     return {
         "db3_path": idx["db3_path"],

@@ -17,6 +17,7 @@ output/
 # 凭据与本地配置（重要）
 jira_auth.local.json
 storage_state.json
+.viewer_config.json
 .env
 .vscode/
 .idea/
